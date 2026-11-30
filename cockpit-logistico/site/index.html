@@ -2,65 +2,106 @@
 <html lang="pt-BR">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Cockpit Logístico · Acompanhamento Geral</title>
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%231f5f7a'/><path d='M7 21h4v-6H7zm7 0h4V9h-4zm7 0h4v-9h-4z' fill='white'/></svg>">
+<meta name="description" content="Acompanhamento Geral da operação (Senior WMS): pedidos por etapa, aging, transportadoras e histórico de bases.">
+<meta name="theme-color" content="#0A2F6E">
+<meta name="color-scheme" content="light dark">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="icons/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Cockpit">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fira+Sans:wght@400;500;600;700&display=swap">
 <link rel="stylesheet" href="assets/app.css">
+<script>
+  // aplica o tema antes de pintar (evita "piscar" claro → escuro)
+  (function () {
+    var t = null; try { t = localStorage.getItem("cockpit-tema"); } catch (e) {}
+    document.documentElement.dataset.theme = t || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+    document.documentElement.dataset.temaEscolhido = t ? "1" : "";
+  })();
+</script>
 </head>
 <body>
 <div class="viz-root" id="app">
 
   <header class="topo">
     <div class="marca">
-      <div class="logo" aria-hidden="true"><svg viewBox="0 0 32 32"><rect width="32" height="32" rx="7"/><path d="M7 21h4v-6H7zm7 0h4V9h-4zm7 0h4v-9h-4z"/></svg></div>
+      <img class="logo" src="icons/logo.svg" alt="" width="36" height="36">
       <div>
         <h1>Cockpit Logístico</h1>
         <p class="sub">Acompanhamento Geral · Senior WMS</p>
       </div>
     </div>
 
-    <div class="frescor" id="frescor" role="status" aria-live="polite">
+    <button class="frescor" id="frescor" type="button" aria-live="polite" title="Atualizar agora">
       <span class="frescor-ponto" aria-hidden="true"></span>
-      <div>
+      <span class="frescor-txt">
         <strong id="frescor-titulo">Carregando…</strong>
         <span id="frescor-detalhe"></span>
-      </div>
-    </div>
+      </span>
+    </button>
 
     <div class="acoes">
-      <label class="btn btn-primario" title="Importar uma nova exportação do Senior WMS (.csv, .xlsx ou .gz)">
-        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v10m0-10-4 4m4-4 4 4M4 15v2h12v-2"/></svg>
-        Importar base
+      <button class="btn btn-claro" id="btn-instalar" hidden title="Instalar o Cockpit como app">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v9m0 0-3.5-3.5M10 12l3.5-3.5M4 14v2.5h12V14"/></svg>
+        <span>Instalar app</span>
+      </button>
+      <label class="btn btn-claro so-desktop" title="Importar uma nova exportação do Senior WMS (.csv, .xlsx ou .gz)">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 13V4m0 0L6.5 7.5M10 4l3.5 3.5M4 14v2.5h12V14"/></svg>
+        <span>Importar base</span>
         <input type="file" id="arquivo" accept=".csv,.txt,.gz,.xlsx" hidden>
       </label>
-      <button class="btn" id="btn-baixar" title="Baixar a base tratada (.csv)">
-        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v10m0 0-4-4m4 4 4-4M4 15v2h12v-2"/></svg>
-        Base tratada
+      <button class="btn btn-vidro so-desktop" id="btn-baixar" title="Baixar a base tratada (.csv)">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v9m0 0-3.5-3.5M10 13l3.5-3.5M4 14v2.5h12V14"/></svg>
+        <span>Base tratada</span>
       </button>
-      <button class="btn btn-icone" id="btn-tema" title="Alternar tema claro/escuro" aria-label="Alternar tema">
-        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3a7 7 0 1 0 7 7 5.5 5.5 0 0 1-7-7z"/></svg>
+      <button class="btn btn-vidro btn-icone" id="btn-tema" title="Alternar tema claro/escuro" aria-label="Alternar tema claro/escuro">
+        <svg class="ico-lua" viewBox="0 0 20 20" aria-hidden="true"><path d="M15.5 12.6A6.5 6.5 0 0 1 7.4 4.5a6.5 6.5 0 1 0 8.1 8.1z"/></svg>
+        <svg class="ico-sol" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.4"/><path d="M10 2.5v1.8M10 15.7v1.8M2.5 10h1.8M15.7 10h1.8M4.7 4.7l1.3 1.3M14 14l1.3 1.3M4.7 15.3 6 14M14 6l1.3-1.3"/></svg>
       </button>
     </div>
   </header>
 
-  <div class="faixa-local" id="faixa-local" hidden>
-    <div>
-      <strong>Visualização local.</strong>
-      <span id="faixa-local-texto"></span>
-    </div>
+  <div class="faixa faixa-local so-desktop" id="faixa-local" hidden>
+    <div><strong>Visualização local.</strong> <span id="faixa-local-texto"></span></div>
     <div class="faixa-acoes">
       <button class="btn btn-primario" id="btn-publicar">Publicar para o time</button>
       <button class="btn" id="btn-voltar">Voltar à versão publicada</button>
     </div>
   </div>
+  <div class="faixa faixa-offline" id="faixa-offline" hidden>
+    <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 3l14 14M6.2 9.4A6 6 0 0 1 10 8m3.9 1.5a6 6 0 0 1 1.6 1.2M2.6 7.2A10 10 0 0 1 6 5.3m4-.3a10 10 0 0 1 7.4 2.2M8 12.6a3 3 0 0 1 4 0M10 15.5h.01"/></svg>
+    <span>Sem conexão. Mostrando a última base salva neste aparelho.</span>
+  </div>
+  <div class="faixa faixa-ios" id="faixa-ios" hidden>
+    <span>Para instalar no iPhone: toque em <b>Compartilhar</b> e depois em <b>Adicionar à Tela de Início</b>.</span>
+    <button class="btn btn-icone" id="btn-ios-fechar" aria-label="Fechar aviso">✕</button>
+  </div>
 
   <nav class="barra">
-    <div class="abas" role="tablist">
-      <button role="tab" data-aba="visao" aria-selected="true">Visão gerencial</button>
-      <button role="tab" data-aba="acomp">Acompanhamento Geral</button>
-      <button role="tab" data-aba="transp">Transportadoras</button>
-      <button role="tab" data-aba="pedidos">Pedidos em aberto</button>
-      <button role="tab" data-aba="qualidade">Qualidade &amp; histórico</button>
+    <div class="abas" role="tablist" aria-label="Seções do painel">
+      <button role="tab" data-aba="visao" aria-selected="true">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V11m6 9V4m6 16v-6m4 6H2"/></svg><span>Visão gerencial</span><span class="curto">Visão</span>
+      </button>
+      <button role="tab" data-aba="acomp">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M9 9v11M15 9v11"/></svg><span>Acompanhamento Geral</span><span class="curto">Dinâmicas</span>
+      </button>
+      <button role="tab" data-aba="transp">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 6h11v10H2zM13 9h4.5L21 12.5V16h-8"/><circle cx="6.5" cy="17.5" r="1.8"/><circle cx="17" cy="17.5" r="1.8"/></svg><span>Transportadoras</span><span class="curto">Transp.</span>
+      </button>
+      <button role="tab" data-aba="pedidos">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7.5 12 3l8 4.5v9L12 21l-8-4.5zM4 7.5l8 4.5 8-4.5M12 12v9"/></svg><span>Pedidos em aberto</span><span class="curto">Pedidos</span>
+      </button>
+      <button role="tab" data-aba="qualidade">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg><span>Qualidade &amp; histórico</span><span class="curto">Histórico</span>
+      </button>
     </div>
     <div class="filtros">
       <div class="seg" id="f-canal" role="group" aria-label="Canal"></div>
@@ -82,10 +123,7 @@
           <div class="grafico" id="g-aging"></div>
         </article>
         <article class="cartao largo">
-          <header>
-            <h2>Fluxo diário</h2>
-            <p id="g-fluxo-sub">Pedidos por dia de evento</p>
-          </header>
+          <header><h2>Fluxo diário</h2><p id="g-fluxo-sub">Pedidos por dia de evento</p></header>
           <div class="grafico" id="g-fluxo"></div>
         </article>
         <article class="cartao">
@@ -106,10 +144,10 @@
 
     <section class="aba" id="aba-acomp" hidden>
       <div class="acomp-topo">
-        <p>Mesma dinâmica enviada nos grupos: <b>contagem de pedidos de venda</b> por data de cadastro × status, sem expedidos e cancelados.</p>
+        <p>Mesma dinâmica enviada nos grupos: <b>pedidos de venda</b> por data de cadastro e status, sem expedidos e cancelados.</p>
         <div class="acomp-acoes">
           <button class="btn" id="btn-msg">Copiar mensagem</button>
-          <button class="btn" id="btn-png-todos">Baixar imagens</button>
+          <button class="btn so-desktop" id="btn-png-todos">Baixar imagens</button>
         </div>
       </div>
       <div id="pivots"></div>
@@ -131,10 +169,10 @@
         <header class="com-ctrl">
           <div><h2>Pedidos em aberto</h2><p id="ped-sub"></p></div>
           <div class="ped-ctrl">
-            <input type="search" id="ped-busca" placeholder="Buscar pedido, NF, onda, carga, transportadora…">
+            <input type="search" id="ped-busca" placeholder="Buscar pedido, NF, onda, carga…" aria-label="Buscar pedido">
             <select id="ped-status" aria-label="Etapa"></select>
             <select id="ped-aging" aria-label="Aging"></select>
-            <button class="btn" id="ped-csv">Exportar CSV</button>
+            <button class="btn so-desktop" id="ped-csv">Exportar CSV</button>
           </div>
         </header>
         <div id="t-pedidos"></div>
@@ -166,7 +204,7 @@
   <dialog id="dlg-publicar">
     <form method="dialog" id="form-publicar">
       <h2>Publicar para o time</h2>
-      <p>A base crua é enviada ao repositório no GitHub. Lá o mesmo tratamento roda de novo e o site é atualizado para todos em 1–2 minutos.</p>
+      <p>A base crua (sem nomes de clientes) é enviada ao repositório no GitHub. Lá o mesmo tratamento roda de novo e o painel é atualizado para todos em 1–2 minutos.</p>
       <label>Repositório <input id="pub-repo" placeholder="usuario/cockpit-logistico" required></label>
       <label>Token do GitHub <input id="pub-token" type="password" placeholder="github_pat_…" autocomplete="off" required></label>
       <label class="check"><input type="checkbox" id="pub-lembrar"> Lembrar o token neste navegador</label>

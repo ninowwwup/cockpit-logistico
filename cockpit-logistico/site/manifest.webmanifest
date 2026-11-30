@@ -1,0 +1,27 @@
+{
+  "id": "./",
+  "name": "Cockpit Logístico · Acompanhamento Geral",
+  "short_name": "Cockpit",
+  "description": "Acompanhamento Geral da operação (Senior WMS): pedidos por etapa, aging, transportadoras e histórico de bases.",
+  "lang": "pt-BR",
+  "dir": "ltr",
+  "start_url": "./?origem=app",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0A1C3E",
+  "theme_color": "#0A2F6E",
+  "categories": ["business", "productivity"],
+  "icons": [
+    { "src": "icons/logo.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icons/maskable-192.png", "sizes": "192x192", "type": "image/png", "purpose": "maskable" },
+    { "src": "icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    { "name": "Acompanhamento Geral", "short_name": "Dinâmicas", "url": "./?origem=atalho#acomp", "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192" }] },
+    { "name": "Pedidos em aberto", "short_name": "Pedidos", "url": "./?origem=atalho#pedidos", "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192" }] },
+    { "name": "Transportadoras", "short_name": "Transp.", "url": "./?origem=atalho#transp", "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192" }] }
+  ]
+}
