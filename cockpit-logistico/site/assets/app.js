@@ -1,0 +1,841 @@
+/* Cockpit Logístico — front-end (sem dependências externas, exceto o Pyodide carregado sob demanda no import) */
+(() => {
+"use strict";
+
+// ============================================================ estado
+const S = {
+  dash: null, origem: "publicado", historico: [],
+  filtros: { canal: "TODOS", centro: "TODOS", deposito: "TODOS" },
+  aba: "visao",
+  local: null,            // { arquivo: File, csv: string, nome }
+  publicadoExtracao: null,
+  ped: { busca: "", status: "TODOS", aging: "TODOS", ord: "idade", dir: -1, pag: 0 },
+};
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const NS = "http://www.w3.org/2000/svg";
+const CORES_CANAL = { "E-COMMERCE": "var(--s-ecom)", "LOJAS": "var(--s-lojas)", "GARANTIA": "var(--s-garantia)" };
+const NOME_CANAL = { "E-COMMERCE": "E-commerce", "LOJAS": "Lojas", "GARANTIA": "Garantia" };
+const nf = new Intl.NumberFormat("pt-BR");
+const nf1 = new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 1, minimumFractionDigits: 1 });
+const fmt = (v) => (v == null || isNaN(v) ? "–" : nf.format(Math.round(v)));
+const MES = ["jan","fev","mar","abr","mai","jun","jul","ago","set","out","nov","dez"];
+
+// datas da base estão em horário de Brasília (UTC-3)
+const dtBR = (iso) => (iso ? new Date(iso + "-03:00") : null);
+const partesBR = (d) => {
+  const x = new Date(d.getTime() - 3 * 3600e3);
+  return { a: x.getUTCFullYear(), m: x.getUTCMonth(), d: x.getUTCDate(), h: x.getUTCHours(), mi: x.getUTCMinutes() };
+};
+const pad = (n) => String(n).padStart(2, "0");
+const fmtDataHora = (iso) => { if (!iso) return "–"; const p = partesBR(dtBR(iso)); return `${pad(p.d)}/${pad(p.m + 1)} ${pad(p.h)}:${pad(p.mi)}`; };
+const fmtDiaCurto = (ymd) => { const [a, m, d] = ymd.split("-"); return `${pad(+d)}/${MES[+m - 1]}`; };
+const fmtDiaLongo = (ymd) => { const [a, m, d] = ymd.split("-"); return `${d}/${m}/${a}`; };
+const fmtHoras = (h) => {
+  if (h == null) return "–";
+  if (h < 1) return `${Math.round(h * 60)} min`;
+  if (h < 48) return `${nf1.format(h)} h`;
+  const t = Math.round(h);
+  return `${Math.floor(t / 24)}d ${t % 24}h`;
+};
+const fmtIdade = (min) => {
+  if (min < 1) return "agora";
+  if (min < 60) return `há ${Math.round(min)} min`;
+  const h = Math.floor(min / 60), m = Math.round(min % 60);
+  if (h < 24) return `há ${h}h${m ? pad(m) : ""}`;
+  const d = Math.floor(h / 24);
+  return `há ${d} dia${d > 1 ? "s" : ""}${h % 24 ? ` e ${h % 24}h` : ""}`;
+};
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+// {cols, rows} -> array de objetos
+const objs = (t) => (t ? t.rows.map((r) => Object.fromEntries(t.cols.map((c, i) => [c, r[i]]))) : []);
+const filtra = (arr) => arr.filter((r) =>
+  (S.filtros.canal === "TODOS" || r.Canal === S.filtros.canal) &&
+  (S.filtros.centro === "TODOS" || r.Centro === S.filtros.centro) &&
+  (S.filtros.deposito === "TODOS" || r["Depósito"] === S.filtros.deposito));
+const soma = (arr, k) => arr.reduce((a, r) => a + (+r[k] || 0), 0);
+const agrupa = (arr, fk, fv = (g) => g.length) => {
+  const m = new Map();
+  for (const r of arr) { const k = fk(r); if (!m.has(k)) m.set(k, []); m.get(k).push(r); }
+  return new Map([...m].map(([k, g]) => [k, fv(g)]));
+};
+
+// ============================================================ carga de dados
+let T = {}; // tabelas derivadas do dash atual
+
+function prepara(dash) {
+  S.dash = dash;
+  T = {
+    acomp: objs(dash.acompanhamento),
+    status: objs(dash.status),
+    series: objs(dash.series),
+    hora: objs(dash.hora),
+    transp: objs(dash.transportadoras),
+    pedidos: objs(dash.pedidos_abertos),
+  };
+  const ref = dtBR(dash.meta.data_extracao).getTime();
+  for (const p of T.pedidos) {
+    p.idade = (ref - dtBR(p["Cadastrada em"]).getTime()) / 3600e3;
+    const ult = ["Faturado em", "Conferido em", "Separado em", "Onda Gerada em", "Cadastrada em"].find((c) => p[c]);
+    p.parado = (ref - dtBR(p[ult]).getTime()) / 3600e3;
+  }
+  const p = partesBR(dtBR(dash.meta.data_extracao));
+  T.hoje = `${p.a}-${pad(p.m + 1)}-${pad(p.d)}`;
+  const o = new Date(Date.UTC(p.a, p.m, p.d) - 86400e3);
+  T.ontem = `${o.getUTCFullYear()}-${pad(o.getUTCMonth() + 1)}-${pad(o.getUTCDate())}`;
+  T.horaRef = p.h;
+  montaFiltros();
+}
+
+async function carregaPublicado(silencioso = false) {
+  try {
+    const [r1, r2] = await Promise.all([
+      fetch("data/dashboard.json", { cache: "no-store" }),
+      fetch("data/historico.json", { cache: "no-store" }),
+    ]);
+    if (!r1.ok) throw new Error("sem base publicada");
+    const dash = await r1.json();
+    S.historico = r2.ok ? await r2.json() : [];
+    S.publicadoExtracao = dash.meta.data_extracao;
+    if (silencioso) return dash;
+    S.origem = "publicado"; S.local = null;
+    prepara(dash);
+    render();
+  } catch (e) {
+    if (silencioso) return null;
+    estadoVazio();
+  }
+}
+
+function estadoVazio() {
+  $("#frescor-titulo").textContent = "Nenhuma base publicada";
+  $("#frescor-detalhe").textContent = "Importe a exportação do Senior WMS";
+  $("#frescor").dataset.nivel = "critico";
+  $("#kpis").innerHTML = `<div class="cartao largo vazio" style="grid-column:1/-1">Ainda não há base publicada. Use <b>Importar base</b> ou arraste o arquivo exportado do Senior WMS para esta página.</div>`;
+}
+
+// ============================================================ flag de atualização
+function atualizaFrescor() {
+  if (!S.dash) return;
+  const lim = S.dash.regras.flag_atualizacao_horas || { verde_ate: 2, amarelo_ate: 4 };
+  const min = (Date.now() - dtBR(S.dash.meta.data_extracao).getTime()) / 60000;
+  const nivel = min <= lim.verde_ate * 60 ? "ok" : min <= lim.amarelo_ate * 60 ? "atencao" : "critico";
+  const rot = { ok: "Base atualizada", atencao: "Base desatualizando", critico: "Base desatualizada" }[nivel];
+  const el = $("#frescor");
+  el.dataset.nivel = nivel;
+  $("#frescor-titulo").textContent = `${rot} · ${fmtIdade(min)}`;
+  const ult = S.historico.length ? S.historico[S.historico.length - 1] : null;
+  const por = S.origem === "publicado" && ult && ult.data_extracao === S.dash.meta.data_extracao ? ` · enviada por ${ult.enviado_por}` : "";
+  $("#frescor-detalhe").textContent = `Extraída do WMS em ${fmtDataHora(S.dash.meta.data_extracao)}${por}`;
+  el.title = `Verde até ${lim.verde_ate}h, amarelo até ${lim.amarelo_ate}h, vermelho acima disso.\nProcessada em ${fmtDataHora(S.dash.meta.processado_em)}.`;
+  document.title = `${nivel === "ok" ? "🟢" : nivel === "atencao" ? "🟡" : "🔴"} Cockpit Logístico · ${fmtDataHora(S.dash.meta.data_extracao)}`;
+}
+
+// ============================================================ filtros
+function montaFiltros() {
+  const ordem = S.dash.regras.ordem_canais;
+  const seg = $("#f-canal");
+  seg.innerHTML = ["TODOS", ...ordem].map((c) =>
+    `<button data-c="${c}" aria-pressed="${S.filtros.canal === c}">${c === "TODOS" ? "Todos" : `<i style="background:${CORES_CANAL[c]}"></i>${NOME_CANAL[c] || c}`}</button>`).join("");
+  seg.onclick = (e) => {
+    const b = e.target.closest("button"); if (!b) return;
+    S.filtros = { canal: b.dataset.c, centro: "TODOS", deposito: "TODOS" };
+    montaFiltros(); render();
+  };
+  const base = T.status.filter((r) => S.filtros.canal === "TODOS" || r.Canal === S.filtros.canal);
+  const centros = [...new Set(base.map((r) => r.Centro))].sort();
+  const deps = [...new Set(base.filter((r) => S.filtros.centro === "TODOS" || r.Centro === S.filtros.centro).map((r) => r["Depósito"]))].sort();
+  const opt = (v, arr) => `<option value="TODOS">Todos</option>` + arr.map((x) => `<option ${x === v ? "selected" : ""}>${x}</option>`).join("");
+  if (!centros.includes(S.filtros.centro)) S.filtros.centro = "TODOS";
+  if (!deps.includes(S.filtros.deposito)) S.filtros.deposito = "TODOS";
+  $("#f-centro").innerHTML = opt(S.filtros.centro, centros);
+  $("#f-deposito").innerHTML = opt(S.filtros.deposito, deps);
+}
+$("#f-centro").onchange = (e) => { S.filtros.centro = e.target.value; montaFiltros(); render(); };
+$("#f-deposito").onchange = (e) => { S.filtros.deposito = e.target.value; render(); };
+
+// ============================================================ abas
+$(".abas").onclick = (e) => {
+  const b = e.target.closest("button[data-aba]"); if (!b) return;
+  S.aba = b.dataset.aba;
+  $$(".abas button").forEach((x) => x.setAttribute("aria-selected", x === b));
+  $$(".aba").forEach((s) => (s.hidden = s.id !== `aba-${S.aba}`));
+  history.replaceState(null, "", `#${S.aba}`);
+  render();
+};
+
+// ============================================================ tooltip
+const tip = $("#tooltip");
+function mostraTip(html, ev) {
+  tip.innerHTML = html; tip.hidden = false;
+  const w = tip.offsetWidth, h = tip.offsetHeight;
+  let x = ev.clientX + 14, y = ev.clientY + 14;
+  if (x + w > innerWidth - 8) x = ev.clientX - w - 14;
+  if (y + h > innerHeight - 8) y = ev.clientY - h - 14;
+  tip.style.left = x + "px"; tip.style.top = y + "px";
+}
+const escondeTip = () => (tip.hidden = true);
+const linhaTip = (cor, nome, valor) => `<div class="l"><span>${cor ? `<i style="background:${cor}"></i>` : ""}${esc(nome)}</span><span class="n">${valor}</span></div>`;
+
+// ============================================================ helpers SVG
+function el(tag, attrs = {}, pai) {
+  const e = document.createElementNS(NS, tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  if (pai) pai.appendChild(e);
+  return e;
+}
+const ctxMedida = document.createElement("canvas").getContext("2d");
+function medeTexto(t) { ctxMedida.font = '12.5px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif'; return ctxMedida.measureText(t).width; }
+function ticksLimpos(max, n = 4) {
+  if (max <= 0) return [0, 1];
+  const bruto = max / n, mag = 10 ** Math.floor(Math.log10(bruto));
+  const passo = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((p) => p >= bruto);
+  const t = []; for (let v = 0; v <= max + passo * 0.001; v += passo) t.push(v);
+  if (t[t.length - 1] < max) t.push(t[t.length - 1] + passo);
+  return t;
+}
+const fmtTick = (v) => (v >= 10000 ? `${nf.format(v / 1000)}K` : nf.format(v));
+function pathBarraH(x, y, w, h, r) { // arredonda só a ponta direita
+  r = Math.min(r, w, h / 2);
+  return `M${x},${y}h${w - r}a${r},${r} 0 0 1 ${r},${r}v${h - 2 * r}a${r},${r} 0 0 1 -${r},${r}h-${w - r}z`;
+}
+function pathColuna(x, y, w, h, r) { // arredonda só o topo
+  r = Math.min(r, h, w / 2);
+  return `M${x},${y + h}v-${h - r}a${r},${r} 0 0 1 ${r},-${r}h${w - 2 * r}a${r},${r} 0 0 1 ${r},${r}v${h - r}z`;
+}
+function legenda(itens, linha = false) {
+  return `<div class="legenda">${itens.map((i) => `<span><i class="${linha ? "linha" : ""}" style="background:${i.cor}"></i>${esc(i.nome)}</span>`).join("")}</div>`;
+}
+
+// barras horizontais empilhadas
+function barrasH(cont, { cats, series, total = true, unidade = "pedidos" }) {
+  cont.innerHTML = "";
+  const vis = series.filter((s) => s.valores.some((v) => v > 0));
+  if (!cats.length || !vis.length) { cont.innerHTML = `<div class="vazio">Sem pedidos para este filtro</div>`; return; }
+  if (vis.length > 1) cont.insertAdjacentHTML("beforeend", legenda(vis.map((s) => ({ nome: s.nome, cor: s.cor }))));
+  const maxRot = Math.max(...cats.map((c) => medeTexto(String(c))));
+  const W = Math.max(cont.clientWidth, 320), padE = Math.min(Math.max(90, maxRot + 22), W * 0.45), padD = 64, linhaH = 34, barH = 22;
+  const H = cats.length * linhaH + 26;
+  const tot = cats.map((_, i) => vis.reduce((a, s) => a + (s.valores[i] || 0), 0));
+  const ticks = ticksLimpos(Math.max(...tot, 1));
+  const max = ticks[ticks.length - 1], larg = W - padE - padD;
+  const sx = (v) => (v / max) * larg;
+  const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, width: "100%", height: H, role: "img" });
+  const g = el("g", { class: "grid" }, svg), ex = el("g", { class: "eixo" }, svg);
+  ticks.forEach((t) => {
+    const x = padE + sx(t);
+    el("line", { x1: x, x2: x, y1: 0, y2: H - 22 }, g);
+    el("text", { x, y: H - 6, "text-anchor": "middle" }, ex).textContent = fmtTick(t);
+  });
+  cats.forEach((c, i) => {
+    const y = i * linhaH + (linhaH - barH) / 2;
+    const t = el("text", { x: padE - 12, y: y + barH / 2 + 4, "text-anchor": "end", class: "cat" }, svg);
+    t.textContent = c;
+    let x = padE;
+    const segs = vis.map((s) => ({ s, v: s.valores[i] || 0 })).filter((o) => o.v > 0);
+    segs.forEach((o, j) => {
+      const w = Math.max(sx(o.v) - (j < segs.length - 1 ? 2 : 0), 1);
+      const ultimo = j === segs.length - 1;
+      const p = el("path", { d: ultimo ? pathBarraH(x, y, w, barH, 4) : `M${x},${y}h${w}v${barH}h-${w}z`, fill: o.s.cor, class: "seg-h" }, svg);
+      const html = `<b>${esc(c)}</b>${vis.length > 1 ? linhaTip(o.s.cor, o.s.nome, fmt(o.v)) + linhaTip("", "Total da etapa", fmt(tot[i])) : linhaTip("", unidade, fmt(o.v))}`;
+      p.addEventListener("mousemove", (e) => mostraTip(html, e));
+      p.addEventListener("mouseleave", escondeTip);
+      x += sx(o.v);
+    });
+    if (total) el("text", { x: padE + sx(tot[i]) + 8, y: y + barH / 2 + 4, class: "valor-fim" }, svg).textContent = fmt(tot[i]);
+  });
+  el("line", { x1: padE, x2: padE, y1: 0, y2: H - 22, class: "base" }, svg);
+  cont.appendChild(svg);
+}
+
+// linhas com crosshair
+function linhas(cont, { xs, rotX, series, formatoY = fmt, nomeX = (x) => x }) {
+  cont.innerHTML = "";
+  if (!xs.length) { cont.innerHTML = `<div class="vazio">Sem dados para este filtro</div>`; return; }
+  if (series.length > 1) cont.insertAdjacentHTML("beforeend", legenda(series.map((s) => ({ nome: s.nome, cor: s.cor })), true));
+  const W = Math.max(cont.clientWidth, 320), H = 240, pE = 48, pD = 56, pT = 10, pB = 26;
+  const vals = series.flatMap((s) => s.valores.filter((v) => v != null));
+  const ticks = ticksLimpos(Math.max(...vals, 1));
+  const max = ticks[ticks.length - 1];
+  const sx = (i) => pE + (xs.length === 1 ? (W - pE - pD) / 2 : (i / (xs.length - 1)) * (W - pE - pD));
+  const sy = (v) => pT + (1 - v / max) * (H - pT - pB);
+  const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, width: "100%", height: H, role: "img" });
+  const g = el("g", { class: "grid" }, svg), ex = el("g", { class: "eixo" }, svg);
+  ticks.forEach((t) => {
+    el("line", { x1: pE, x2: W - pD, y1: sy(t), y2: sy(t) }, g);
+    el("text", { x: pE - 8, y: sy(t) + 4, "text-anchor": "end" }, ex).textContent = fmtTick(t);
+  });
+  const passo = Math.ceil(xs.length / Math.floor((W - pE - pD) / 56));
+  xs.forEach((x, i) => {
+    if (i % passo === 0 || i === xs.length - 1) el("text", { x: sx(i), y: H - 6, "text-anchor": "middle" }, ex).textContent = rotX(x);
+  });
+  el("line", { x1: pE, x2: W - pD, y1: sy(0), y2: sy(0), class: "base" }, svg);
+  const cross = el("line", { y1: pT, y2: H - pB, class: "cross", visibility: "hidden" }, svg);
+  const fins = [];
+  series.forEach((s) => {
+    let d = "", aberto = false;
+    s.valores.forEach((v, i) => {
+      if (v == null) { aberto = false; return; }
+      d += `${aberto ? "L" : "M"}${sx(i)},${sy(v)}`; aberto = true;
+    });
+    el("path", { d, fill: "none", stroke: s.cor, "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }, svg);
+    const li = s.valores.map((v, i) => (v != null ? i : -1)).filter((i) => i >= 0).pop();
+    if (li != null) {
+      el("circle", { cx: sx(li), cy: sy(s.valores[li]), r: 4.5, fill: s.cor, stroke: "var(--surface-1)", "stroke-width": 2 }, svg);
+      fins.push({ y: sy(s.valores[li]), x: sx(li), v: s.valores[li] });
+    }
+  });
+  // rótulos de fim, só se não colidirem
+  fins.sort((a, b) => a.y - b.y);
+  fins.forEach((f, i) => {
+    if (i > 0 && Math.abs(f.y - fins[i - 1].y) < 14) return;
+    el("text", { x: f.x + 8, y: f.y + 4, class: "valor-fim" }, svg).textContent = formatoY(f.v);
+  });
+  const dots = series.map((s) => el("circle", { r: 4.5, fill: s.cor, stroke: "var(--surface-1)", "stroke-width": 2, visibility: "hidden" }, svg));
+  const alvo = el("rect", { x: pE, y: pT, width: W - pE - pD, height: H - pT - pB, class: "alvo" }, svg);
+  alvo.addEventListener("mousemove", (e) => {
+    const r = svg.getBoundingClientRect(), mx = ((e.clientX - r.left) / r.width) * W;
+    const i = Math.max(0, Math.min(xs.length - 1, Math.round(((mx - pE) / (W - pE - pD)) * (xs.length - 1))));
+    cross.setAttribute("x1", sx(i)); cross.setAttribute("x2", sx(i)); cross.setAttribute("visibility", "visible");
+    series.forEach((s, k) => {
+      const v = s.valores[i];
+      if (v == null) dots[k].setAttribute("visibility", "hidden");
+      else { dots[k].setAttribute("cx", sx(i)); dots[k].setAttribute("cy", sy(v)); dots[k].setAttribute("visibility", "visible"); }
+    });
+    mostraTip(`<b>${esc(nomeX(xs[i]))}</b>` + series.map((s) => linhaTip(s.cor, s.nome, s.valores[i] == null ? "–" : formatoY(s.valores[i]))).join(""), e);
+  });
+  alvo.addEventListener("mouseleave", () => { cross.setAttribute("visibility", "hidden"); dots.forEach((d) => d.setAttribute("visibility", "hidden")); escondeTip(); });
+  cont.appendChild(svg);
+}
+
+// ============================================================ VISÃO GERENCIAL
+function kpi({ rotulo, valor, det = "", hero = false, delta = null }) {
+  let d = "";
+  if (delta) {
+    const { v, bomSeSobe, rot } = delta;
+    if (v != null && isFinite(v)) {
+      const cls = v === 0 || bomSeSobe == null ? "neutro" : (v > 0) === bomSeSobe ? "bom" : "ruim";
+      const seta = v > 0 ? "▲" : v < 0 ? "▼" : "■";
+      d = `<span class="delta ${cls}">${seta} ${v > 0 ? "+" : ""}${nf.format(v)}</span> ${rot}`;
+    }
+  }
+  return `<div class="kpi ${hero ? "hero" : ""}"><div class="rotulo">${rotulo}</div><div class="valor">${valor}</div><div class="det">${d || det}</div></div>`;
+}
+
+function anteriorHistorico() {
+  if (S.filtros.centro !== "TODOS" || S.filtros.deposito !== "TODOS") return null;
+  const atual = S.dash.meta.data_extracao;
+  const ant = S.historico.filter((h) => h.data_extracao < atual).pop();
+  if (!ant) return null;
+  const st = S.dash.regras.status_no_acompanhamento;
+  const canais = S.filtros.canal === "TODOS" ? Object.keys(ant.acompanhamento_por_canal) : [S.filtros.canal];
+  let op = 0, col = 0;
+  for (const c of canais) {
+    const m = ant.acompanhamento_por_canal[c] || {};
+    st.slice(0, 4).forEach((s) => (op += m[s] || 0));
+    col += m[st[4]] || 0;
+  }
+  return { op, col, quando: ant.data_extracao };
+}
+
+function renderVisao() {
+  const st = S.dash.regras.status_no_acompanhamento;
+  const status = filtra(T.status);
+  const backlog = soma(status.filter((r) => st.slice(0, 4).includes(r.status)), "pedidos");
+  const coleta = soma(status.filter((r) => r.status === st[4]), "pedidos");
+  const hora = filtra(T.hora);
+  const ateHora = (ev, dia) => soma(hora.filter((r) => r.evento === ev && r.data === dia && r.hora <= T.horaRef), "pedidos");
+  const totDia = (ev, dia) => soma(filtra(T.series).filter((r) => r.evento === ev && r.data === dia), "pedidos");
+  const ant = anteriorHistorico();
+  const rotAnt = ant ? `vs. base de ${fmtDataHora(ant.quando)}` : "";
+  const lt = leadSel().find((l) => l.etapa.startsWith("Total"));
+  const rotHora = `vs. ontem até ${T.horaRef}h`;
+
+  $("#kpis").innerHTML = [
+    kpi({ rotulo: "Em operação (etapas 1–4)", valor: fmt(backlog), hero: true, det: "pedidos ainda não faturados",
+      delta: ant ? { v: backlog - ant.op, bomSeSobe: false, rot: rotAnt } : null }),
+    kpi({ rotulo: "Faturado aguardando coleta", valor: fmt(coleta), det: "etapa 5",
+      delta: ant ? { v: coleta - ant.col, bomSeSobe: false, rot: rotAnt } : null }),
+    kpi({ rotulo: "Cadastrados hoje", valor: fmt(totDia("Cadastrados", T.hoje)),
+      delta: { v: ateHora("Cadastrados", T.hoje) - ateHora("Cadastrados", T.ontem), bomSeSobe: null, rot: rotHora } }),
+    kpi({ rotulo: "Faturados hoje", valor: fmt(totDia("Faturados", T.hoje)),
+      delta: { v: ateHora("Faturados", T.hoje) - ateHora("Faturados", T.ontem), bomSeSobe: true, rot: rotHora } }),
+    kpi({ rotulo: "Expedidos hoje", valor: fmt(totDia("Expedidos", T.hoje)),
+      delta: { v: ateHora("Expedidos", T.hoje) - ateHora("Expedidos", T.ontem), bomSeSobe: true, rot: rotHora } }),
+    kpi({ rotulo: "Lead time cadastro → expedição", valor: lt && lt.mediana != null ? fmtHoras(lt.mediana) : "–",
+      det: lt && lt.p90 != null ? `mediana · 90% em até ${fmtHoras(lt.p90)}` : "" }),
+  ].join("");
+
+  // etapas por canal
+  const canais = S.dash.regras.ordem_canais.filter((c) => S.filtros.canal === "TODOS" || c === S.filtros.canal);
+  barrasH($("#g-etapas"), {
+    cats: st,
+    series: canais.map((c) => ({ nome: NOME_CANAL[c] || c, cor: CORES_CANAL[c],
+      valores: st.map((s) => soma(status.filter((r) => r.Canal === c && r.status === s), "pedidos")) })),
+  });
+
+  // aging
+  const faixas = S.dash.regras.faixas_aging_horas;
+  const rotF = faixasRotulos(faixas);
+  const cores = ["var(--a1)", "var(--a2)", "var(--a3)", "var(--a4)"];
+  const peds = filtra(T.pedidos);
+  if (!S.dash.pedidos_abertos) $("#g-aging").innerHTML = `<div class="vazio">Lista de pedidos não publicada (configuração de privacidade).</div>`;
+  else barrasH($("#g-aging"), {
+    cats: st,
+    series: rotF.map((nome, k) => ({ nome, cor: cores[k],
+      valores: st.map((s) => peds.filter((p) => p["Status Cockpit"] === s && faixaDe(p.idade, faixas) === k).length) })),
+  });
+
+  // fluxo diário
+  const ser = filtra(T.series);
+  const dias = [...new Set(ser.map((r) => r.data))].sort();
+  const evs = [["Cadastrados", "var(--e-cad)"], ["Faturados", "var(--e-fat)"], ["Expedidos", "var(--e-exp)"]];
+  linhas($("#g-fluxo"), {
+    xs: dias, rotX: fmtDiaCurto, nomeX: (d) => `${fmtDiaLongo(d)}${d === T.hoje ? ` (até ${T.horaRef}h)` : ""}`,
+    series: evs.map(([e, cor]) => {
+      const m = agrupa(ser.filter((r) => r.evento === e), (r) => r.data, (g) => soma(g, "pedidos"));
+      return { nome: e, cor, valores: dias.map((d) => m.get(d) || 0) };
+    }),
+  });
+  $("#g-fluxo-sub").textContent = `Pedidos por dia de cada evento, últimos ${dias.length} dias (hoje parcial, até ${T.horaRef}h)`;
+
+  renderRitmo();
+
+  // lead time
+  const lead = leadSel();
+  const maxP = Math.max(...lead.map((l) => l.p90 || 0), 1);
+  $("#t-leadtime").innerHTML = `<div class="tabela-wrap"><table class="t"><thead><tr><th>Etapa</th><th class="num">Mediana</th><th class="num">90% em até</th><th class="num">Pedidos</th></tr></thead><tbody>${
+    lead.map((l) => `<tr ${l.etapa.startsWith("Total") ? 'style="font-weight:600"' : ""}><td>${l.etapa}</td>
+      <td class="num"><div class="barra-cel"><span>${fmtHoras(l.mediana)}</span><i style="width:${l.mediana ? Math.max(2, (l.mediana / maxP) * 90) : 0}px"></i></div></td>
+      <td class="num">${fmtHoras(l.p90)}</td><td class="num">${fmt(l.n)}</td></tr>`).join("")}</tbody></table></div>`;
+  const chave = leadChave();
+  $("#lt-sub").textContent = `Pedidos expedidos nos últimos ${S.dash.regras.dias_leadtime} dias · ${chave === "TODOS" ? "todos os canais" : chave}`;
+}
+
+function leadChave() {
+  if (S.filtros.deposito !== "TODOS") return S.filtros.deposito;
+  if (S.filtros.canal !== "TODOS") return S.filtros.canal;
+  return "TODOS";
+}
+const leadSel = () => S.dash.leadtime.filter((l) => l.chave === leadChave());
+function faixasRotulos(f) {
+  return [`até ${f[0]}h`, ...f.slice(1).map((v, i) => `${f[i]}–${v}h`), `acima de ${f[f.length - 1]}h`];
+}
+function faixaDe(h, f) { const i = f.findIndex((v) => h <= v); return i === -1 ? f.length : i; }
+
+function renderRitmo() {
+  const ev = $("#sel-ritmo").value;
+  const hora = filtra(T.hora).filter((r) => r.evento === ev);
+  const acum = (dia, ate) => { let a = 0; return Array.from({ length: 24 }, (_, h) => { a += soma(hora.filter((r) => r.data === dia && r.hora === h), "pedidos"); return h <= ate ? a : null; }); };
+  linhas($("#g-ritmo"), {
+    xs: Array.from({ length: 24 }, (_, h) => h), rotX: (h) => `${h}h`, nomeX: (h) => `Até ${h}h59`,
+    series: [
+      { nome: `Hoje (${fmtDiaCurto(T.hoje)})`, cor: "var(--r-hoje)", valores: acum(T.hoje, T.horaRef) },
+      { nome: `Ontem (${fmtDiaCurto(T.ontem)})`, cor: "var(--r-ontem)", valores: acum(T.ontem, 23) },
+    ],
+  });
+}
+$("#sel-ritmo").onchange = () => S.dash && renderRitmo();
+
+// ============================================================ ACOMPANHAMENTO GERAL (dinâmicas)
+function dadosPivot(canal) {
+  const st = S.dash.regras.status_no_acompanhamento;
+  const rows = T.acomp.filter((r) => r.Canal === canal &&
+    (S.filtros.centro === "TODOS" || r.Centro === S.filtros.centro) &&
+    (S.filtros.deposito === "TODOS" || r["Depósito"] === S.filtros.deposito));
+  const dias = [...new Set(rows.map((r) => r.data))].sort();
+  const m = {};
+  rows.forEach((r) => { m[r.data] ??= {}; m[r.data][r.status] = (m[r.data][r.status] || 0) + r.pedidos; });
+  const linhas = dias.map((d) => ({ d, v: st.map((s) => m[d][s] || 0) }));
+  const totCol = st.map((_, i) => linhas.reduce((a, l) => a + l.v[i], 0));
+  const deps = [...new Set(rows.map((r) => r["Depósito"]))].sort();
+  return { st, linhas, totCol, total: totCol.reduce((a, b) => a + b, 0), deps };
+}
+
+function renderAcomp() {
+  const canais = S.dash.regras.ordem_canais.filter((c) => S.filtros.canal === "TODOS" || c === S.filtros.canal);
+  const cab = `DATA ${fmtDiaLongo(T.hoje)}`;
+  $("#pivots").innerHTML = canais.map((c) => {
+    const p = dadosPivot(c);
+    const maxCel = Math.max(1, ...p.linhas.flatMap((l) => l.v));
+    const heat = (v) => (v ? `style="background: rgba(var(--heat), ${(0.06 + 0.32 * (v / maxCel)).toFixed(3)})"` : "");
+    return `<section class="pivot" data-canal="${c}">
+      <div class="pivot-titulo"><h2>${c}</h2>
+        <div style="display:flex;gap:6px">
+          <button class="btn" data-copiar="${c}">Copiar imagem</button>
+          <button class="btn" data-png="${c}">PNG</button>
+        </div></div>
+      ${p.linhas.length ? `<div class="tabela-wrap"><table>
+        <thead><tr><th>${cab}</th>${p.st.map((s) => `<th>${s}</th>`).join("")}<th>Total Geral</th></tr></thead>
+        <tbody>${p.linhas.map((l) => `<tr><td>${fmtDiaCurto(l.d)}</td>${l.v.map((v) => `<td class="cel" ${heat(v)}>${v ? fmt(v) : ""}</td>`).join("")}<td class="tot">${fmt(l.v.reduce((a, b) => a + b, 0))}</td></tr>`).join("")}
+        <tr class="tot"><td>Total Geral</td>${p.totCol.map((v) => `<td>${fmt(v)}</td>`).join("")}<td>${fmt(p.total)}</td></tr></tbody>
+      </table></div>` : `<div class="vazio">Nenhum pedido em aberto neste canal.</div>`}
+      <div class="pivot-rodape">Depósitos: ${p.deps.join(", ") || "–"} · data = ${S.dash.regras.coluna_data_acompanhamento || "Cadastrada em"} · base extraída em ${fmtDataHora(S.dash.meta.data_extracao)}</div>
+    </section>`;
+  }).join("");
+}
+
+// desenha a dinâmica em canvas (para colar no WhatsApp)
+function canvasPivot(canal) {
+  const p = dadosPivot(canal);
+  const esc2 = 2, fonte = "13px Segoe UI, system-ui, sans-serif", fonteB = "bold 13px Segoe UI, system-ui, sans-serif";
+  const cab = [`DATA ${fmtDiaLongo(T.hoje)}`, ...p.st, "Total Geral"];
+  const corpo = p.linhas.map((l) => [fmtDiaCurto(l.d), ...l.v.map((v) => (v ? fmt(v) : "")), fmt(l.v.reduce((a, b) => a + b, 0))]);
+  const total = ["Total Geral", ...p.totCol.map(fmt), fmt(p.total)];
+  const c = document.createElement("canvas"), x = c.getContext("2d");
+  x.font = "bold 11.5px Segoe UI, system-ui, sans-serif";
+  const larg = cab.map((h, i) => Math.max(i === 0 ? 110 : 70, x.measureText(h).width + 22));
+  const W = larg.reduce((a, b) => a + b, 0), hT = 40, hC = 30, hL = 26;
+  const H = hT + hC + (corpo.length + 1) * hL + 24;
+  c.width = W * esc2; c.height = H * esc2; x.scale(esc2, esc2);
+  x.fillStyle = "#ffffff"; x.fillRect(0, 0, W, H);
+  x.fillStyle = "#1f5f7a"; x.fillRect(0, 0, W, hT);
+  x.fillStyle = "#fff"; x.font = "bold 18px Segoe UI, system-ui, sans-serif"; x.textAlign = "center"; x.textBaseline = "middle";
+  x.fillText(canal, W / 2, hT / 2);
+  x.fillStyle = "#24607b"; x.fillRect(0, hT, W, hC);
+  x.fillStyle = "#fff"; x.font = "bold 11.5px Segoe UI, system-ui, sans-serif";
+  let cx = 0; cab.forEach((h, i) => { x.fillText(h, cx + larg[i] / 2, hT + hC / 2); cx += larg[i]; });
+  const linha = (vals, y, bold, zebra) => {
+    if (zebra) { x.fillStyle = "#f3f7f9"; x.fillRect(0, y, W, hL); }
+    x.fillStyle = "#1b1b1b"; x.font = bold ? fonteB : fonte;
+    let xx = 0; vals.forEach((v, i) => { x.textAlign = i === 0 ? "left" : "center"; x.fillText(v, i === 0 ? xx + 10 : xx + larg[i] / 2, y + hL / 2); xx += larg[i]; });
+    x.strokeStyle = "#dfe5e8"; x.beginPath(); x.moveTo(0, y + hL - 0.5); x.lineTo(W, y + hL - 0.5); x.stroke();
+  };
+  corpo.forEach((r, i) => linha(r, hT + hC + i * hL, false, i % 2 === 1));
+  const yT = hT + hC + corpo.length * hL;
+  x.fillStyle = "#1f5f7a"; x.fillRect(0, yT, W, 2);
+  linha(total, yT + 1, true, false);
+  x.fillStyle = "#6b6b6b"; x.font = "11px Segoe UI, system-ui, sans-serif"; x.textAlign = "left";
+  x.fillText(`Base Senior WMS extraída em ${fmtDataHora(S.dash.meta.data_extracao)} · Cockpit Logístico`, 10, H - 11);
+  return c;
+}
+const blobDe = (c) => new Promise((r) => c.toBlob(r, "image/png"));
+function baixa(blob, nome) {
+  const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = nome;
+  document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+const nomeImg = (c) => `${c.replace(/\W+/g, "_")}_${T.hoje}_${pad(T.horaRef)}h.png`;
+$("#pivots").addEventListener("click", async (e) => {
+  const b = e.target.closest("button"); if (!b) return;
+  if (b.dataset.png) baixa(await blobDe(canvasPivot(b.dataset.png)), nomeImg(b.dataset.png));
+  if (b.dataset.copiar) {
+    try {
+      await navigator.clipboard.write([new ClipboardItem({ "image/png": blobDe(canvasPivot(b.dataset.copiar)) })]);
+      toast("Imagem copiada. É só colar (Ctrl+V) no WhatsApp.");
+    } catch { baixa(await blobDe(canvasPivot(b.dataset.copiar)), nomeImg(b.dataset.copiar)); toast("Seu navegador não permitiu copiar; a imagem foi baixada."); }
+  }
+});
+$("#btn-png-todos").onclick = async () => {
+  for (const c of S.dash.regras.ordem_canais.filter((c) => S.filtros.canal === "TODOS" || c === S.filtros.canal)) {
+    baixa(await blobDe(canvasPivot(c)), nomeImg(c)); await new Promise((r) => setTimeout(r, 350));
+  }
+};
+$("#btn-msg").onclick = async () => {
+  const linhasMsg = S.dash.regras.ordem_canais.map((c) => {
+    const p = dadosPivot(c);
+    return `*${NOME_CANAL[c] || c}*: ${fmt(p.total)} em aberto (${p.st.map((s, i) => `${s.split(" ")[0]} ${fmt(p.totCol[i])}`).join(" · ")})`;
+  });
+  const txt = `Segue status do acompanhamento geral — base de ${fmtDataHora(S.dash.meta.data_extracao)}\n\n${linhasMsg.join("\n")}\n\nPainel: ${location.href.split("#")[0]}`;
+  await navigator.clipboard.writeText(txt);
+  toast("Mensagem copiada para colar no WhatsApp.");
+};
+
+// ============================================================ TRANSPORTADORAS
+function renderTransp() {
+  const rows = filtra(T.transp);
+  const por = agrupa(rows, (r) => r.Transportadora || "(sem transportadora)", (g) => ({
+    aguard: soma(g, "aguardando_coleta"), vol: soma(g, "volumes"),
+    espMax: Math.max(0, ...g.map((r) => r.espera_max_h || 0)),
+    espMed: soma(g, "aguardando_coleta") ? g.reduce((a, r) => a + (r.espera_media_h || 0) * (r.aguardando_coleta || 0), 0) / soma(g, "aguardando_coleta") : null,
+    exp7: soma(g, "expedidos_7d"), vol7: soma(g, "volumes_7d"),
+    med: (() => { const t = soma(g, "expedidos_7d"); return t ? g.reduce((a, r) => a + (r.fat_exp_mediana_h || 0) * (r.expedidos_7d || 0), 0) / t : null; })(),
+  }));
+  const lista = [...por].map(([nome, v]) => ({ nome, ...v })).sort((a, b) => b.aguard - a.aguard || b.exp7 - a.exp7);
+  const comFila = lista.filter((l) => l.aguard > 0);
+  barrasH($("#g-transp"), { cats: comFila.map((l) => l.nome), series: [{ nome: "Aguardando coleta", cor: "var(--a2)", valores: comFila.map((l) => l.aguard) }], unidade: "Aguardando coleta" });
+  const maxA = Math.max(1, ...lista.map((l) => l.aguard));
+  $("#t-transp").innerHTML = `<div class="tabela-wrap"><table class="t"><thead><tr>
+    <th>Transportadora</th><th class="num">Aguardando coleta</th><th class="num">Volumes</th><th class="num">Espera média</th><th class="num">Maior espera</th>
+    <th class="num">Expedidos 7d</th><th class="num">Volumes 7d</th><th class="num">Faturado → expedido (mediana)</th></tr></thead><tbody>
+    ${lista.map((l) => `<tr><td>${esc(l.nome)}</td>
+      <td class="num"><div class="barra-cel"><span>${fmt(l.aguard)}</span><i style="width:${(l.aguard / maxA) * 80}px"></i></div></td>
+      <td class="num">${fmt(l.vol)}</td><td class="num">${fmtHoras(l.espMed)}</td>
+      <td class="num">${l.aguard ? statusEspera(l.espMax) : "–"}</td>
+      <td class="num">${fmt(l.exp7)}</td><td class="num">${fmt(l.vol7)}</td><td class="num">${fmtHoras(l.med)}</td></tr>`).join("")}
+    </tbody></table></div>`;
+}
+function statusEspera(h) {
+  const [cor, rot] = h > 48 ? ["var(--critical)", "crítico"] : h > 24 ? ["var(--serious)", "atenção"] : ["var(--good)", "ok"];
+  return `<span class="pill" title="${rot}"><i style="background:${cor}"></i>${fmtHoras(h)}</span>`;
+}
+
+// ============================================================ PEDIDOS EM ABERTO
+const COLS_PED = [
+  ["Pedido de Venda", "Pedido"], ["Nota Fiscal", "NF"], ["Canal", "Canal"], ["Depósito", "Dep."],
+  ["Status WMS", "Status WMS"], ["Status Cockpit", "Etapa"], ["Transportadora", "Transportadora"],
+  ["Onda", "Onda"], ["Carga", "Carga"], ["Qtde Volume", "Vol."], ["Cadastrada em", "Cadastro"],
+  ["idade", "Idade"], ["parado", "Sem movimento"],
+];
+function pedidosFiltrados() {
+  const f = S.ped, fx = S.dash.regras.faixas_aging_horas;
+  const q = f.busca.trim().toUpperCase();
+  let l = filtra(T.pedidos).filter((p) =>
+    (f.status === "TODOS" || p["Status Cockpit"] === f.status) &&
+    (f.aging === "TODOS" || faixaDe(p.idade, fx) === +f.aging) &&
+    (!q || [p["Pedido de Venda"], p["Nota Fiscal"], p.Onda, p.Carga, p.Transportadora, p["Status WMS"]].some((v) => String(v ?? "").toUpperCase().includes(q))));
+  const k = f.ord;
+  l.sort((a, b) => (a[k] > b[k] ? 1 : a[k] < b[k] ? -1 : 0) * f.dir);
+  return l;
+}
+function renderPedidos() {
+  if (!S.dash.pedidos_abertos) { $("#t-pedidos").innerHTML = `<div class="vazio">Lista de pedidos desativada na configuração de privacidade.</div>`; return; }
+  const st = S.dash.regras.status_no_acompanhamento, fx = S.dash.regras.faixas_aging_horas;
+  $("#ped-status").innerHTML = `<option value="TODOS">Todas as etapas</option>` + st.map((s) => `<option ${s === S.ped.status ? "selected" : ""}>${s}</option>`).join("");
+  $("#ped-aging").innerHTML = `<option value="TODOS">Qualquer idade</option>` + faixasRotulos(fx).map((r, i) => `<option value="${i}" ${String(i) === S.ped.aging ? "selected" : ""}>${r}</option>`).join("");
+  const l = pedidosFiltrados(), porPag = 100, pags = Math.max(1, Math.ceil(l.length / porPag));
+  S.ped.pag = Math.min(S.ped.pag, pags - 1);
+  const pg = l.slice(S.ped.pag * porPag, (S.ped.pag + 1) * porPag);
+  $("#ped-sub").textContent = `${fmt(l.length)} pedidos · idade calculada até a extração (${fmtDataHora(S.dash.meta.data_extracao)})`;
+  const cel = (p, k) => {
+    const v = p[k];
+    if (k === "idade" || k === "parado") return `<td class="num">${k === "idade" ? statusEspera(v) : fmtHoras(v)}</td>`;
+    if (k === "Cadastrada em") return `<td>${fmtDataHora(v)}</td>`;
+    if (k === "Canal") return `<td><span class="pill"><i style="background:${CORES_CANAL[v]}"></i>${NOME_CANAL[v] || v}</span></td>`;
+    if (k === "Qtde Volume") return `<td class="num">${fmt(v)}</td>`;
+    if (k === "Transportadora" || k === "Status Cockpit") return `<td class="corta" title="${esc(v ?? "")}">${esc(v ?? "")}</td>`;
+    return `<td>${esc(v ?? "")}</td>`;
+  };
+  $("#t-pedidos").innerHTML = `<div class="tabela-wrap" style="max-height:620px"><table class="t"><thead><tr>${COLS_PED.map(([k, r]) =>
+    `<th data-ord="${k}" class="${["Qtde Volume", "idade", "parado"].includes(k) ? "num" : ""}">${r}${S.ped.ord === k ? (S.ped.dir > 0 ? " ▲" : " ▼") : ""}</th>`).join("")}</tr></thead>
+    <tbody>${pg.map((p) => `<tr>${COLS_PED.map(([k]) => cel(p, k)).join("")}</tr>`).join("") || `<tr><td colspan="${COLS_PED.length}" class="vazio">Nenhum pedido encontrado</td></tr>`}</tbody></table></div>
+    <div class="pag"><span>Página ${S.ped.pag + 1} de ${pags}</span><div><button class="btn" data-p="-1" ${S.ped.pag === 0 ? "disabled" : ""}>Anterior</button><button class="btn" data-p="1" ${S.ped.pag >= pags - 1 ? "disabled" : ""}>Próxima</button></div></div>`;
+}
+$("#t-pedidos").addEventListener("click", (e) => {
+  const th = e.target.closest("th[data-ord]");
+  if (th) { const k = th.dataset.ord; S.ped.dir = S.ped.ord === k ? -S.ped.dir : (["idade", "parado", "Qtde Volume"].includes(k) ? -1 : 1); S.ped.ord = k; renderPedidos(); }
+  const b = e.target.closest("button[data-p]");
+  if (b) { S.ped.pag += +b.dataset.p; renderPedidos(); }
+});
+let tBusca;
+$("#ped-busca").oninput = (e) => { clearTimeout(tBusca); tBusca = setTimeout(() => { S.ped.busca = e.target.value; S.ped.pag = 0; renderPedidos(); }, 180); };
+$("#ped-status").onchange = (e) => { S.ped.status = e.target.value; S.ped.pag = 0; renderPedidos(); };
+$("#ped-aging").onchange = (e) => { S.ped.aging = e.target.value; S.ped.pag = 0; renderPedidos(); };
+$("#ped-csv").onclick = () => {
+  const l = pedidosFiltrados();
+  const cols = [...S.dash.pedidos_abertos.cols, "Idade (h)", "Sem movimento (h)"];
+  const linhas = l.map((p) => [...S.dash.pedidos_abertos.cols.map((c) => p[c] ?? ""), nf1.format(p.idade), nf1.format(p.parado)]);
+  baixaCsv([cols, ...linhas], `pedidos_em_aberto_${T.hoje}.csv`);
+};
+function baixaCsv(matriz, nome) {
+  const txt = "﻿" + matriz.map((r) => r.map((v) => { const s = String(v); return /[;"\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; }).join(";")).join("\r\n");
+  baixa(new Blob([txt], { type: "text/csv;charset=utf-8" }), nome);
+}
+
+// ============================================================ QUALIDADE & HISTÓRICO
+const ICONE_AVISO = `<svg viewBox="0 0 16 16"><path d="M8 1.5 15 14H1z" fill="var(--warning)"/><path d="M8 6v4M8 11.6v.4" stroke="#0b0b0b" stroke-width="1.5" stroke-linecap="round"/></svg>`;
+function renderQualidade() {
+  const q = S.dash.qualidade, r = S.dash.regras;
+  const outros = Object.entries(q.removido_outros_depositos || {});
+  const linhasF = [
+    ["Linhas lidas da exportação", q.linhas_lidas, false],
+    [`Transportadora excluída (${r.transportadoras_excluidas.join(", ")}) — transferência entre filiais`, -q.removido_transportadora_excluida, true],
+    ["Sem classificação de pedido (sem centro/depósito)", -q.removido_sem_classificacao, true],
+    ...outros.map(([k, v]) => [`Depósito fora da regra: ${k}`, -v, true]),
+    ...(q.pedidos_duplicados_removidos ? [["Pedidos duplicados", -q.pedidos_duplicados_removidos, true]] : []),
+    ["Linhas na base tratada", q.linhas_tratadas, false],
+  ];
+  $("#q-sub").textContent = `${S.dash.meta.arquivo} · processada em ${fmtDataHora(S.dash.meta.processado_em)} · pipeline v${S.dash.meta.versao_pipeline}`;
+  const avisos = [];
+  const nm = Object.entries(q.status_nao_mapeados || {});
+  if (nm.length) avisos.push(`Status sem regra de conversão: ${nm.map(([k, v]) => `<b>${esc(k)}</b> (${v})`).join(", ")}. Inclua em <code>status_cockpit</code>.`);
+  const inc = Object.entries(q.inconsistencias_datas || {});
+  if (inc.length) avisos.push(`Datas fora de ordem no WMS (mantidas, só informativo): ${inc.map(([k, v]) => `${k}: ${fmt(v)}`).join("; ")}.`);
+  if (q.data_extracao_origem !== "nome do arquivo") avisos.push("O nome do arquivo não traz o horário de extração; foi usada a maior data encontrada na base.");
+  $("#q-funil").innerHTML = `<div class="funil-q">${linhasF.map(([t, v, menos]) => `<div class="l"><span class="${menos ? "menos" : ""}">${esc(t)}</span><span class="num">${v < 0 ? "−" + fmt(-v) : fmt(v)}</span></div>`).join("")}</div>
+    ${avisos.map((a) => `<div class="aviso">${ICONE_AVISO}<span>${a}</span></div>`).join("")}`;
+  $("#q-regras").innerHTML = `<div class="regras"><dl>
+    ${Object.entries(r.canais).map(([c, d]) => `<dt>${NOME_CANAL[c] || c}</dt><dd>${d.map((x) => `<span class="tag">${x}</span>`).join("")}</dd>`).join("")}
+    <dt>Outros depósitos</dt><dd>removidos</dd>
+    <dt>Transportadoras</dt><dd>remove ${r.transportadoras_excluidas.map((x) => `<span class="tag">${x}</span>`).join("")}</dd>
+    ${Object.entries(r.status_cockpit).map(([c, l]) => `<dt>${c}</dt><dd>${l.map((x) => `<span class="tag">${x}</span>`).join("")}</dd>`).join("")}
+    <dt>Flag de atualização</dt><dd>verde até ${r.flag_atualizacao_horas.verde_ate}h · amarelo até ${r.flag_atualizacao_horas.amarelo_ate}h</dd>
+  </dl></div>`;
+
+  const h = S.historico;
+  if (h.length >= 2) {
+    const canais = S.filtros.canal === "TODOS" ? r.ordem_canais : [S.filtros.canal];
+    const st = r.status_no_acompanhamento;
+    const val = (s, f) => canais.reduce((a, c) => a + f(s.acompanhamento_por_canal[c] || {}), 0);
+    linhas($("#g-hist"), {
+      xs: h.map((s) => s.data_extracao), rotX: (x) => fmtDataHora(x), nomeX: (x) => `Base de ${fmtDataHora(x)}`,
+      series: [
+        { nome: "Em operação (1–4)", cor: "var(--s-ecom)", valores: h.map((s) => val(s, (m) => st.slice(0, 4).reduce((a, k) => a + (m[k] || 0), 0))) },
+        { nome: "Aguardando coleta (5)", cor: "var(--s-lojas)", valores: h.map((s) => val(s, (m) => m[st[4]] || 0)) },
+      ],
+    });
+  } else $("#g-hist").innerHTML = `<div class="vazio">A tendência aparece a partir da 2ª base publicada.</div>`;
+  $("#t-hist").innerHTML = h.length ? `<div class="tabela-wrap" style="max-height:420px"><table class="t"><thead><tr><th>Extraída em</th><th>Processada em</th><th>Enviada por</th><th>Arquivo</th><th class="num">Linhas lidas</th><th class="num">Tratadas</th><th class="num">Em operação</th><th class="num">Aguard. coleta</th><th class="num">Expedidos no dia</th></tr></thead><tbody>
+    ${[...h].reverse().map((s) => `<tr><td>${fmtDataHora(s.data_extracao)}</td><td>${fmtDataHora(s.processado_em)}</td><td>${esc(s.enviado_por)}</td><td>${esc(s.arquivo)}</td><td class="num">${fmt(s.linhas_lidas)}</td><td class="num">${fmt(s.linhas_tratadas)}</td><td class="num">${fmt(s.kpis.backlog_operacao)}</td><td class="num">${fmt(s.kpis.aguardando_coleta)}</td><td class="num">${fmt(s.kpis.expedidos_hoje)}</td></tr>`).join("")}
+  </tbody></table></div>` : `<div class="vazio">Sem histórico publicado.</div>`;
+}
+
+// ============================================================ render geral
+function render() {
+  if (!S.dash) return;
+  atualizaFrescor();
+  ({ visao: renderVisao, acomp: renderAcomp, transp: renderTransp, pedidos: renderPedidos, qualidade: renderQualidade })[S.aba]();
+  $("#faixa-local").hidden = S.origem !== "local";
+  if (S.origem === "local") $("#faixa-local-texto").textContent = ` Você está vendo ${S.local.nome} (extraída em ${fmtDataHora(S.dash.meta.data_extracao)}). Ela ainda não está publicada para o time.`;
+  $("#rodape").innerHTML = `Base: ${esc(S.dash.meta.arquivo)} · período de cadastro ${fmtDataHora(S.dash.meta.periodo_base.inicio)} a ${fmtDataHora(S.dash.meta.periodo_base.fim)} · ${fmt(S.dash.qualidade.linhas_tratadas)} pedidos tratados · regras ${S.dash.meta.versao_regras} · pipeline v${S.dash.meta.versao_pipeline}`;
+}
+let tResize;
+addEventListener("resize", () => { clearTimeout(tResize); tResize = setTimeout(render, 150); });
+
+// ============================================================ tema
+$("#btn-tema").onclick = () => {
+  const r = document.documentElement;
+  const escuro = r.dataset.theme ? r.dataset.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+  r.dataset.theme = escuro ? "light" : "dark";
+  try { localStorage.setItem("cockpit-tema", r.dataset.theme); } catch {}
+  render();
+};
+try { const t = localStorage.getItem("cockpit-tema"); if (t) document.documentElement.dataset.theme = t; } catch {}
+
+// ============================================================ toast
+let tToast;
+function toast(msg, acao) {
+  const t = $("#toast");
+  t.innerHTML = `<span>${msg}</span>${acao ? `<button>${acao.rot}</button>` : ""}`;
+  t.hidden = false;
+  if (acao) t.querySelector("button").onclick = () => { t.hidden = true; acao.fn(); };
+  clearTimeout(tToast); tToast = setTimeout(() => (t.hidden = true), acao ? 20000 : 4500);
+}
+
+// ============================================================ download base tratada
+$("#btn-baixar").onclick = async () => {
+  if (!S.dash) return;
+  const nome = `base_tratada_${T.hoje}_${pad(T.horaRef)}h.csv`;
+  if (S.origem === "local") return baixa(new Blob([S.local.csv], { type: "text/csv;charset=utf-8" }), nome);
+  const r = await fetch("data/base_tratada.csv.gz", { cache: "no-store" });
+  if (!r.ok) return toast("Base tratada não encontrada no servidor.");
+  let blob = await r.blob();
+  try { blob = await new Response(blob.stream().pipeThrough(new DecompressionStream("gzip"))).blob(); }
+  catch { return baixa(blob, nome + ".gz"); }
+  baixa(new Blob([blob], { type: "text/csv;charset=utf-8" }), nome);
+};
+
+// ============================================================ IMPORTAÇÃO (Pyodide em Web Worker)
+let worker = null;
+const PASSOS = ["Carregando o motor Python (pandas)", "Lendo a base", "Aplicando as regras de tratamento", "Montando as visões"];
+function progresso(i, nota) {
+  $("#progresso").hidden = false;
+  $("#prog-passos").innerHTML = PASSOS.map((p, k) => `<li class="${k < i ? "ok" : k === i ? "ativo" : ""}">${p}</li>`).join("");
+  if (nota) $("#prog-nota").textContent = nota;
+}
+function importar(arquivo) {
+  if (!arquivo) return;
+  progresso(0, "Na primeira importação o navegador baixa o Python (~15 s). As próximas são bem mais rápidas.");
+  worker ??= new Worker("assets/worker.js");
+  worker.onmessage = (e) => {
+    const m = e.data;
+    if (m.tipo === "passo") progresso(m.i);
+    if (m.tipo === "erro") { $("#progresso").hidden = true; toast(`Não foi possível processar: ${m.msg}`); console.error(m.msg); }
+    if (m.tipo === "ok") {
+      $("#progresso").hidden = true;
+      S.origem = "local"; S.local = { arquivo, csv: m.csv, nome: arquivo.name, anon: m.anon, nomeAnon: m.nomeAnon };
+      prepara(JSON.parse(m.dash));
+      render();
+      toast(`Base ${arquivo.name} processada em ${nf1.format(m.segundos)} s.`);
+    }
+  };
+  arquivo.arrayBuffer().then((buf) => worker.postMessage({ nome: arquivo.name, buf }, [buf]));
+}
+$("#arquivo").onchange = (e) => { importar(e.target.files[0]); e.target.value = ""; };
+let arrasto = 0;
+addEventListener("dragenter", (e) => { if ([...e.dataTransfer.types].includes("Files")) { arrasto++; $("#soltar").hidden = false; } });
+addEventListener("dragleave", () => { if (--arrasto <= 0) { arrasto = 0; $("#soltar").hidden = true; } });
+addEventListener("dragover", (e) => e.preventDefault());
+addEventListener("drop", (e) => { e.preventDefault(); arrasto = 0; $("#soltar").hidden = true; importar(e.dataTransfer.files[0]); });
+$("#btn-voltar").onclick = () => carregaPublicado();
+
+// ============================================================ PUBLICAÇÃO (GitHub Contents API)
+function repoPadrao() {
+  try { const s = localStorage.getItem("cockpit-repo"); if (s) return s; } catch {}
+  const m = location.hostname.match(/^([^.]+)\.github\.io$/);
+  if (m) { const seg = location.pathname.split("/").filter(Boolean)[0]; return `${m[1]}/${seg || `${m[1]}.github.io`}`; }
+  return "";
+}
+$("#btn-publicar").onclick = () => {
+  $("#pub-repo").value = repoPadrao();
+  try { $("#pub-token").value = localStorage.getItem("cockpit-token") || ""; $("#pub-lembrar").checked = !!$("#pub-token").value; } catch {}
+  $("#pub-erro").hidden = true;
+  $("#dlg-publicar").showModal();
+};
+$("#form-publicar").addEventListener("submit", async (e) => {
+  if (e.submitter?.value !== "ok") return;
+  e.preventDefault();
+  const repo = $("#pub-repo").value.trim(), token = $("#pub-token").value.trim();
+  const btn = $("#pub-ok"); btn.disabled = true; btn.textContent = "Enviando…";
+  try {
+    try {
+      localStorage.setItem("cockpit-repo", repo);
+      if ($("#pub-lembrar").checked) localStorage.setItem("cockpit-token", token); else localStorage.removeItem("cockpit-token");
+    } catch {}
+    // envia a base crua com a coluna Destinatário esvaziada (repositório público)
+    const gz = await new Response(new Blob([S.local.anon]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer();
+    const b64 = b64DeBuffer(gz);
+    const caminho = `data/entrada/${S.local.nomeAnon.replace(/[^\w.\-]/g, "_")}.gz`;
+    const api = `https://api.github.com/repos/${repo}/contents/${caminho}`;
+    const h = { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" };
+    let sha;
+    const ex = await fetch(api, { headers: h });
+    if (ex.ok) sha = (await ex.json()).sha;
+    const r = await fetch(api, { method: "PUT", headers: h, body: JSON.stringify({
+      message: `Nova base WMS: ${S.local.arquivo.name} (extraída ${fmtDataHora(S.dash.meta.data_extracao)})`, content: b64, sha }) });
+    if (!r.ok) {
+      const msg = r.status === 401 ? "Token inválido ou expirado." : r.status === 403 || r.status === 404 ? "O token não tem acesso de escrita a este repositório." : `GitHub respondeu ${r.status}.`;
+      throw new Error(msg);
+    }
+    $("#dlg-publicar").close();
+    toast("Base enviada. O GitHub está processando; o painel atualiza sozinho em 1–2 min.");
+    aguardaPublicacao(S.dash.meta.data_extracao);
+  } catch (err) {
+    $("#pub-erro").textContent = err.message; $("#pub-erro").hidden = false;
+  } finally { btn.disabled = false; btn.textContent = "Enviar base"; }
+});
+function b64DeBuffer(buf) {
+  const b = new Uint8Array(buf); let s = "";
+  for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+function aguardaPublicacao(extracao) {
+  let n = 0;
+  const t = setInterval(async () => {
+    if (++n > 40) return clearInterval(t);
+    const d = await carregaPublicado(true);
+    if (d && d.meta.data_extracao >= extracao) {
+      clearInterval(t);
+      toast("Base publicada para o time ✔", { rot: "Ver versão publicada", fn: () => carregaPublicado() });
+    }
+  }, 15000);
+}
+
+// verifica a cada 3 min se há base nova publicada
+setInterval(async () => {
+  if (S.origem !== "publicado") return;
+  const d = await carregaPublicado(true);
+  if (d && S.dash && d.meta.data_extracao > S.dash.meta.data_extracao)
+    toast(`Nova base disponível (${fmtDataHora(d.meta.data_extracao)}).`, { rot: "Atualizar", fn: () => carregaPublicado() });
+}, 180000);
+setInterval(atualizaFrescor, 30000);
+
+// ============================================================ início
+function abaDoHash() {
+  const a = location.hash.slice(1), b = a && $(`.abas button[data-aba="${a}"]`);
+  if (b && a !== S.aba) b.click();
+}
+addEventListener("hashchange", abaDoHash);
+abaDoHash();
+carregaPublicado();
+})();

@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cockpit Logístico · Acompanhamento Geral</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%231f5f7a'/><path d='M7 21h4v-6H7zm7 0h4V9h-4zm7 0h4v-9h-4z' fill='white'/></svg>">
+<link rel="stylesheet" href="assets/app.css">
+</head>
+<body>
+<div class="viz-root" id="app">
+
+  <header class="topo">
+    <div class="marca">
+      <div class="logo" aria-hidden="true"><svg viewBox="0 0 32 32"><rect width="32" height="32" rx="7"/><path d="M7 21h4v-6H7zm7 0h4V9h-4zm7 0h4v-9h-4z"/></svg></div>
+      <div>
+        <h1>Cockpit Logístico</h1>
+        <p class="sub">Acompanhamento Geral · Senior WMS</p>
+      </div>
+    </div>
+
+    <div class="frescor" id="frescor" role="status" aria-live="polite">
+      <span class="frescor-ponto" aria-hidden="true"></span>
+      <div>
+        <strong id="frescor-titulo">Carregando…</strong>
+        <span id="frescor-detalhe"></span>
+      </div>
+    </div>
+
+    <div class="acoes">
+      <label class="btn btn-primario" title="Importar uma nova exportação do Senior WMS (.csv, .xlsx ou .gz)">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v10m0-10-4 4m4-4 4 4M4 15v2h12v-2"/></svg>
+        Importar base
+        <input type="file" id="arquivo" accept=".csv,.txt,.gz,.xlsx" hidden>
+      </label>
+      <button class="btn" id="btn-baixar" title="Baixar a base tratada (.csv)">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v10m0 0-4-4m4 4 4-4M4 15v2h12v-2"/></svg>
+        Base tratada
+      </button>
+      <button class="btn btn-icone" id="btn-tema" title="Alternar tema claro/escuro" aria-label="Alternar tema">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3a7 7 0 1 0 7 7 5.5 5.5 0 0 1-7-7z"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <div class="faixa-local" id="faixa-local" hidden>
+    <div>
+      <strong>Visualização local.</strong>
+      <span id="faixa-local-texto"></span>
+    </div>
+    <div class="faixa-acoes">
+      <button class="btn btn-primario" id="btn-publicar">Publicar para o time</button>
+      <button class="btn" id="btn-voltar">Voltar à versão publicada</button>
+    </div>
+  </div>
+
+  <nav class="barra">
+    <div class="abas" role="tablist">
+      <button role="tab" data-aba="visao" aria-selected="true">Visão gerencial</button>
+      <button role="tab" data-aba="acomp">Acompanhamento Geral</button>
+      <button role="tab" data-aba="transp">Transportadoras</button>
+      <button role="tab" data-aba="pedidos">Pedidos em aberto</button>
+      <button role="tab" data-aba="qualidade">Qualidade &amp; histórico</button>
+    </div>
+    <div class="filtros">
+      <div class="seg" id="f-canal" role="group" aria-label="Canal"></div>
+      <label class="sel"><span>Centro</span><select id="f-centro"></select></label>
+      <label class="sel"><span>Depósito</span><select id="f-deposito"></select></label>
+    </div>
+  </nav>
+
+  <main id="conteudo">
+    <section class="aba" id="aba-visao">
+      <div class="kpis" id="kpis"></div>
+      <div class="grade">
+        <article class="cartao">
+          <header><h2>Pedidos em aberto por etapa</h2><p>Etapas 1 a 5, por canal</p></header>
+          <div class="grafico" id="g-etapas"></div>
+        </article>
+        <article class="cartao">
+          <header><h2>Aging do que está em aberto</h2><p>Horas desde o cadastro, por etapa</p></header>
+          <div class="grafico" id="g-aging"></div>
+        </article>
+        <article class="cartao largo">
+          <header>
+            <h2>Fluxo diário</h2>
+            <p id="g-fluxo-sub">Pedidos por dia de evento</p>
+          </header>
+          <div class="grafico" id="g-fluxo"></div>
+        </article>
+        <article class="cartao">
+          <header class="com-ctrl">
+            <div><h2>Ritmo do dia</h2><p>Acumulado por hora, hoje vs. ontem</p></div>
+            <select id="sel-ritmo" aria-label="Evento">
+              <option>Expedidos</option><option>Faturados</option><option>Separados</option><option>Cadastrados</option>
+            </select>
+          </header>
+          <div class="grafico" id="g-ritmo"></div>
+        </article>
+        <article class="cartao">
+          <header><h2>Lead time por etapa</h2><p id="lt-sub">Pedidos expedidos nos últimos 7 dias</p></header>
+          <div id="t-leadtime"></div>
+        </article>
+      </div>
+    </section>
+
+    <section class="aba" id="aba-acomp" hidden>
+      <div class="acomp-topo">
+        <p>Mesma dinâmica enviada nos grupos: <b>contagem de pedidos de venda</b> por data de cadastro × status, sem expedidos e cancelados.</p>
+        <div class="acomp-acoes">
+          <button class="btn" id="btn-msg">Copiar mensagem</button>
+          <button class="btn" id="btn-png-todos">Baixar imagens</button>
+        </div>
+      </div>
+      <div id="pivots"></div>
+    </section>
+
+    <section class="aba" id="aba-transp" hidden>
+      <article class="cartao">
+        <header><h2>Faturado aguardando coleta</h2><p>Por transportadora, com tempo de espera desde o faturamento</p></header>
+        <div class="grafico" id="g-transp"></div>
+      </article>
+      <article class="cartao">
+        <header><h2>Desempenho por transportadora</h2><p>Aguardando coleta agora e expedições dos últimos 7 dias</p></header>
+        <div id="t-transp"></div>
+      </article>
+    </section>
+
+    <section class="aba" id="aba-pedidos" hidden>
+      <article class="cartao">
+        <header class="com-ctrl">
+          <div><h2>Pedidos em aberto</h2><p id="ped-sub"></p></div>
+          <div class="ped-ctrl">
+            <input type="search" id="ped-busca" placeholder="Buscar pedido, NF, onda, carga, transportadora…">
+            <select id="ped-status" aria-label="Etapa"></select>
+            <select id="ped-aging" aria-label="Aging"></select>
+            <button class="btn" id="ped-csv">Exportar CSV</button>
+          </div>
+        </header>
+        <div id="t-pedidos"></div>
+      </article>
+    </section>
+
+    <section class="aba" id="aba-qualidade" hidden>
+      <div class="grade">
+        <article class="cartao"><header><h2>Tratamento desta base</h2><p id="q-sub"></p></header><div id="q-funil"></div></article>
+        <article class="cartao"><header><h2>Regras aplicadas</h2><p>Editáveis em <code>config/regras.json</code></p></header><div id="q-regras"></div></article>
+        <article class="cartao largo"><header><h2>Evolução entre importações</h2><p>Backlog no momento de cada base enviada</p></header><div class="grafico" id="g-hist"></div></article>
+        <article class="cartao largo"><header><h2>Histórico de importações</h2><p>Cada base fica guardada crua e tratada no repositório</p></header><div id="t-hist"></div></article>
+      </div>
+    </section>
+  </main>
+
+  <footer class="rodape" id="rodape"></footer>
+
+  <div class="soltar" id="soltar" hidden><div>Solte a exportação do Senior WMS aqui</div></div>
+
+  <div class="progresso" id="progresso" hidden role="dialog" aria-modal="true" aria-labelledby="prog-titulo">
+    <div class="caixa">
+      <h2 id="prog-titulo">Processando base</h2>
+      <ol id="prog-passos"></ol>
+      <p class="nota" id="prog-nota">O tratamento roda no seu navegador, com o mesmo código Python (pandas) usado na publicação oficial.</p>
+    </div>
+  </div>
+
+  <dialog id="dlg-publicar">
+    <form method="dialog" id="form-publicar">
+      <h2>Publicar para o time</h2>
+      <p>A base crua é enviada ao repositório no GitHub. Lá o mesmo tratamento roda de novo e o site é atualizado para todos em 1–2 minutos.</p>
+      <label>Repositório <input id="pub-repo" placeholder="usuario/cockpit-logistico" required></label>
+      <label>Token do GitHub <input id="pub-token" type="password" placeholder="github_pat_…" autocomplete="off" required></label>
+      <label class="check"><input type="checkbox" id="pub-lembrar"> Lembrar o token neste navegador</label>
+      <p class="nota">Use um <i>fine-grained token</i> com acesso apenas a este repositório e permissão <b>Contents: Read and write</b>. Ele fica só no seu navegador.</p>
+      <p class="erro" id="pub-erro" hidden></p>
+      <div class="dlg-acoes">
+        <button value="cancelar" class="btn" formnovalidate>Cancelar</button>
+        <button value="ok" class="btn btn-primario" id="pub-ok">Enviar base</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div class="tooltip" id="tooltip" role="tooltip" hidden></div>
+  <div class="toast" id="toast" hidden></div>
+</div>
+<script src="assets/app.js"></script>
+</body>
+</html>

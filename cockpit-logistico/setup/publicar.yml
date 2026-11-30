@@ -1,0 +1,73 @@
+name: Processar base e publicar painel
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "data/entrada/**"
+      - "site/**"
+      - "pipeline/**"
+      - "config/**"
+  workflow_dispatch:
+    inputs:
+      reprocessar:
+        description: "Reaplicar as regras atuais na última base crua"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: cockpit-publicacao
+  cancel-in-progress: false
+
+jobs:
+  processar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      - name: Tratar base(s) nova(s) com pandas
+        run: |
+          ARGS="--build-site _site"
+          if [ "${{ inputs.reprocessar }}" = "true" ] || git diff --name-only HEAD~1 HEAD 2>/dev/null | grep -qE '^(config|pipeline)/'; then
+            ARGS="$ARGS --reprocessar-ultima"
+          fi
+          python pipeline/processar.py $ARGS
+
+      - name: Guardar bases crua e tratada no histórico
+        run: |
+          git config user.name "cockpit-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A data
+          if ! git diff --cached --quiet; then
+            git commit -m "Base processada em $(TZ=America/Sao_Paulo date '+%d/%m %H:%M') por ${GITHUB_ACTOR}"
+            git pull --rebase && git push
+          fi
+
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: processar
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
