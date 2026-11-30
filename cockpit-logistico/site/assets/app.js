@@ -20,6 +20,9 @@ const nf = new Intl.NumberFormat("pt-BR");
 const nf1 = new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 1, minimumFractionDigits: 1 });
 const fmt = (v) => (v == null || isNaN(v) ? "–" : nf.format(Math.round(v)));
 const MES = ["jan","fev","mar","abr","mai","jun","jul","ago","set","out","nov","dez"];
+const CELULAR = matchMedia("(max-width: 760px)");
+const TOQUE = matchMedia("(hover: none) and (pointer: coarse)");   // celulares e tablets
+const PODE_COMPARTILHAR = !!(navigator.canShare && window.File && (() => { try { return navigator.canShare({ files: [new File([""], "x.png", { type: "image/png" })] }); } catch { return false; } })());
 
 // datas da base estão em horário de Brasília (UTC-3)
 const dtBR = (iso) => (iso ? new Date(iso + "-03:00") : null);
@@ -95,6 +98,8 @@ async function carregaPublicado(silencioso = false) {
       fetch("data/historico.json", { cache: "no-store" }),
     ]);
     if (!r1.ok) throw new Error("sem base publicada");
+    S.offline = r1.headers.get("X-Cockpit-Offline") === "1";
+    $("#faixa-offline").hidden = !S.offline;
     const dash = await r1.json();
     S.historico = r2.ok ? await r2.json() : [];
     S.publicadoExtracao = dash.meta.data_extracao;
@@ -124,12 +129,18 @@ function atualizaFrescor() {
   const rot = { ok: "Base atualizada", atencao: "Base desatualizando", critico: "Base desatualizada" }[nivel];
   const el = $("#frescor");
   el.dataset.nivel = nivel;
-  $("#frescor-titulo").textContent = `${rot} · ${fmtIdade(min)}`;
+  const rotCurto = { ok: "Atualizada", atencao: "Atenção", critico: "Desatualizada" }[nivel];
+  $("#frescor-titulo").textContent = CELULAR.matches ? `${rotCurto} · ${fmtIdade(min).replace("há ", "")}` : `${rot} · ${fmtIdade(min)}`;
   const ult = S.historico.length ? S.historico[S.historico.length - 1] : null;
   const por = S.origem === "publicado" && ult && ult.data_extracao === S.dash.meta.data_extracao ? ` · enviada por ${ult.enviado_por}` : "";
   $("#frescor-detalhe").textContent = `Extraída do WMS em ${fmtDataHora(S.dash.meta.data_extracao)}${por}`;
   el.title = `Verde até ${lim.verde_ate}h, amarelo até ${lim.amarelo_ate}h, vermelho acima disso.\nProcessada em ${fmtDataHora(S.dash.meta.processado_em)}.`;
   document.title = `${nivel === "ok" ? "🟢" : nivel === "atencao" ? "🟡" : "🔴"} Cockpit Logístico · ${fmtDataHora(S.dash.meta.data_extracao)}`;
+  // app instalado: selo no ícone quando a base está desatualizada (Android/desktop; iOS 16.4+)
+  try {
+    if (nivel === "critico" && navigator.setAppBadge) navigator.setAppBadge(1);
+    else if (navigator.clearAppBadge) navigator.clearAppBadge();
+  } catch {}
 }
 
 // ============================================================ filtros
@@ -186,7 +197,7 @@ function el(tag, attrs = {}, pai) {
   return e;
 }
 const ctxMedida = document.createElement("canvas").getContext("2d");
-function medeTexto(t) { ctxMedida.font = '12.5px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif'; return ctxMedida.measureText(t).width; }
+function medeTexto(t) { ctxMedida.font = '12.5px "Fira Sans", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif'; return ctxMedida.measureText(t).width; }
 function ticksLimpos(max, n = 4) {
   if (max <= 0) return [0, 1];
   const bruto = max / n, mag = 10 ** Math.floor(Math.log10(bruto));
@@ -208,14 +219,30 @@ function legenda(itens, linha = false) {
   return `<div class="legenda">${itens.map((i) => `<span><i class="${linha ? "linha" : ""}" style="background:${i.cor}"></i>${esc(i.nome)}</span>`).join("")}</div>`;
 }
 
+// no celular, rótulos longos viram versões curtas (o nome completo continua no tooltip e na tabela)
+const ROT_CURTO = {
+  "1. Importado / Gerar Onda": "1. Importado", "2. Separação Iniciada": "2. Separação",
+  "3. Separação Concluída / Conferência": "3. Conferência", "4. Enviado Faturamento": "4. Env. fatur.",
+  "5. Faturado": "5. Faturado",
+};
+function rotuloCurto(c, W) {
+  if (W >= 560) return c;
+  if (ROT_CURTO[c]) return ROT_CURTO[c];
+  const lim = W < 400 ? 16 : 22;
+  return c.length > lim ? c.slice(0, lim - 1).trimEnd() + "…" : c;
+}
+
 // barras horizontais empilhadas
 function barrasH(cont, { cats, series, total = true, unidade = "pedidos" }) {
   cont.innerHTML = "";
   const vis = series.filter((s) => s.valores.some((v) => v > 0));
   if (!cats.length || !vis.length) { cont.innerHTML = `<div class="vazio">Sem pedidos para este filtro</div>`; return; }
   if (vis.length > 1) cont.insertAdjacentHTML("beforeend", legenda(vis.map((s) => ({ nome: s.nome, cor: s.cor }))));
+  const W0 = Math.max(cont.clientWidth, 280);
+  const curtos = cats.map((c) => rotuloCurto(String(c), W0));
+  cats = curtos;
   const maxRot = Math.max(...cats.map((c) => medeTexto(String(c))));
-  const W = Math.max(cont.clientWidth, 320), padE = Math.min(Math.max(90, maxRot + 22), W * 0.45), padD = 64, linhaH = 34, barH = 22;
+  const W = W0, padE = Math.min(Math.max(70, maxRot + 18), W * 0.45), padD = W < 480 ? 46 : 64, linhaH = 34, barH = 22;
   const H = cats.length * linhaH + 26;
   const tot = cats.map((_, i) => vis.reduce((a, s) => a + (s.valores[i] || 0), 0));
   const ticks = ticksLimpos(Math.max(...tot, 1));
@@ -254,7 +281,7 @@ function linhas(cont, { xs, rotX, series, formatoY = fmt, nomeX = (x) => x }) {
   cont.innerHTML = "";
   if (!xs.length) { cont.innerHTML = `<div class="vazio">Sem dados para este filtro</div>`; return; }
   if (series.length > 1) cont.insertAdjacentHTML("beforeend", legenda(series.map((s) => ({ nome: s.nome, cor: s.cor })), true));
-  const W = Math.max(cont.clientWidth, 320), H = 240, pE = 48, pD = 56, pT = 10, pB = 26;
+  const W = Math.max(cont.clientWidth, 280), H = W < 480 ? 210 : 240, pE = W < 480 ? 40 : 48, pD = W < 480 ? 44 : 56, pT = 10, pB = 26;
   const vals = series.flatMap((s) => s.valores.filter((v) => v != null));
   const ticks = ticksLimpos(Math.max(...vals, 1));
   const max = ticks[ticks.length - 1];
@@ -461,10 +488,11 @@ function renderAcomp() {
     const maxCel = Math.max(1, ...p.linhas.flatMap((l) => l.v));
     const heat = (v) => (v ? `style="background: rgba(var(--heat), ${(0.06 + 0.32 * (v / maxCel)).toFixed(3)})"` : "");
     return `<section class="pivot" data-canal="${c}">
-      <div class="pivot-titulo"><h2>${c}</h2>
+      <div class="pivot-titulo"><h2>${c}<span class="total">${fmt(p.total)} em aberto</span></h2>
         <div style="display:flex;gap:6px">
-          <button class="btn" data-copiar="${c}">Copiar imagem</button>
-          <button class="btn" data-png="${c}">PNG</button>
+          ${PODE_COMPARTILHAR ? `<button class="btn" data-share="${c}" aria-label="Compartilhar imagem de ${c}"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 12V3m0 0L6.5 6.5M10 3l3.5 3.5M5 9H4v8h12V9h-1"/></svg>Compartilhar</button>` : ""}
+          <button class="btn so-desktop" data-copiar="${c}">Copiar imagem</button>
+          <button class="btn ${PODE_COMPARTILHAR ? "so-desktop" : ""}" data-png="${c}" aria-label="Baixar imagem de ${c}">PNG</button>
         </div></div>
       ${p.linhas.length ? `<div class="tabela-wrap"><table>
         <thead><tr><th>${cab}</th>${p.st.map((s) => `<th>${s}</th>`).join("")}<th>Total Geral</th></tr></thead>
@@ -479,34 +507,36 @@ function renderAcomp() {
 // desenha a dinâmica em canvas (para colar no WhatsApp)
 function canvasPivot(canal) {
   const p = dadosPivot(canal);
-  const esc2 = 2, fonte = "13px Segoe UI, system-ui, sans-serif", fonteB = "bold 13px Segoe UI, system-ui, sans-serif";
+  const esc2 = 2, fonte = '13px "Fira Sans", "Segoe UI", system-ui, sans-serif', fonteB = 'bold 13px "Fira Sans", "Segoe UI", system-ui, sans-serif';
   const cab = [`DATA ${fmtDiaLongo(T.hoje)}`, ...p.st, "Total Geral"];
   const corpo = p.linhas.map((l) => [fmtDiaCurto(l.d), ...l.v.map((v) => (v ? fmt(v) : "")), fmt(l.v.reduce((a, b) => a + b, 0))]);
   const total = ["Total Geral", ...p.totCol.map(fmt), fmt(p.total)];
   const c = document.createElement("canvas"), x = c.getContext("2d");
-  x.font = "bold 11.5px Segoe UI, system-ui, sans-serif";
+  x.font = 'bold 11.5px "Fira Sans", "Segoe UI", system-ui, sans-serif';
   const larg = cab.map((h, i) => Math.max(i === 0 ? 110 : 70, x.measureText(h).width + 22));
   const W = larg.reduce((a, b) => a + b, 0), hT = 40, hC = 30, hL = 26;
   const H = hT + hC + (corpo.length + 1) * hL + 24;
   c.width = W * esc2; c.height = H * esc2; x.scale(esc2, esc2);
   x.fillStyle = "#ffffff"; x.fillRect(0, 0, W, H);
-  x.fillStyle = "#1f5f7a"; x.fillRect(0, 0, W, hT);
-  x.fillStyle = "#fff"; x.font = "bold 18px Segoe UI, system-ui, sans-serif"; x.textAlign = "center"; x.textBaseline = "middle";
+  const gr = x.createLinearGradient(0, 0, W, hT);
+  gr.addColorStop(0, "#0A2F6E"); gr.addColorStop(.58, "#1857C8"); gr.addColorStop(1, "#2FA4E7");
+  x.fillStyle = gr; x.fillRect(0, 0, W, hT);
+  x.fillStyle = "#fff"; x.font = 'bold 18px "Fira Sans", "Segoe UI", system-ui, sans-serif'; x.textAlign = "center"; x.textBaseline = "middle";
   x.fillText(canal, W / 2, hT / 2);
-  x.fillStyle = "#24607b"; x.fillRect(0, hT, W, hC);
-  x.fillStyle = "#fff"; x.font = "bold 11.5px Segoe UI, system-ui, sans-serif";
+  x.fillStyle = "#123F96"; x.fillRect(0, hT, W, hC);
+  x.fillStyle = "#fff"; x.font = 'bold 11.5px "Fira Sans", "Segoe UI", system-ui, sans-serif';
   let cx = 0; cab.forEach((h, i) => { x.fillText(h, cx + larg[i] / 2, hT + hC / 2); cx += larg[i]; });
   const linha = (vals, y, bold, zebra) => {
-    if (zebra) { x.fillStyle = "#f3f7f9"; x.fillRect(0, y, W, hL); }
+    if (zebra) { x.fillStyle = "#F1F6FD"; x.fillRect(0, y, W, hL); }
     x.fillStyle = "#1b1b1b"; x.font = bold ? fonteB : fonte;
     let xx = 0; vals.forEach((v, i) => { x.textAlign = i === 0 ? "left" : "center"; x.fillText(v, i === 0 ? xx + 10 : xx + larg[i] / 2, y + hL / 2); xx += larg[i]; });
     x.strokeStyle = "#dfe5e8"; x.beginPath(); x.moveTo(0, y + hL - 0.5); x.lineTo(W, y + hL - 0.5); x.stroke();
   };
   corpo.forEach((r, i) => linha(r, hT + hC + i * hL, false, i % 2 === 1));
   const yT = hT + hC + corpo.length * hL;
-  x.fillStyle = "#1f5f7a"; x.fillRect(0, yT, W, 2);
+  x.fillStyle = "#1857C8"; x.fillRect(0, yT, W, 2);
   linha(total, yT + 1, true, false);
-  x.fillStyle = "#6b6b6b"; x.font = "11px Segoe UI, system-ui, sans-serif"; x.textAlign = "left";
+  x.fillStyle = "#6b6b6b"; x.font = '11px "Fira Sans", "Segoe UI", system-ui, sans-serif'; x.textAlign = "left";
   x.fillText(`Base Senior WMS extraída em ${fmtDataHora(S.dash.meta.data_extracao)} · Cockpit Logístico`, 10, H - 11);
   return c;
 }
@@ -518,6 +548,16 @@ function baixa(blob, nome) {
 const nomeImg = (c) => `${c.replace(/\W+/g, "_")}_${T.hoje}_${pad(T.horaRef)}h.png`;
 $("#pivots").addEventListener("click", async (e) => {
   const b = e.target.closest("button"); if (!b) return;
+  if (b.dataset.share) {
+    const c = b.dataset.share;
+    const arq = new File([await blobDe(canvasPivot(c))], nomeImg(c), { type: "image/png" });
+    try {
+      if (navigator.canShare && navigator.canShare({ files: [arq] }))
+        await navigator.share({ files: [arq], title: `Acompanhamento Geral · ${c}`, text: `${c} — base de ${fmtDataHora(S.dash.meta.data_extracao)}` });
+      else baixa(arq, arq.name);
+    } catch (err) { if (err.name !== "AbortError") baixa(arq, arq.name); }
+    return;
+  }
   if (b.dataset.png) baixa(await blobDe(canvasPivot(b.dataset.png)), nomeImg(b.dataset.png));
   if (b.dataset.copiar) {
     try {
@@ -606,6 +646,15 @@ function renderPedidos() {
     if (k === "Transportadora" || k === "Status Cockpit") return `<td class="corta" title="${esc(v ?? "")}">${esc(v ?? "")}</td>`;
     return `<td>${esc(v ?? "")}</td>`;
   };
+  const paginacao = `<div class="pag"><span>Página ${S.ped.pag + 1} de ${pags}</span><div><button class="btn" data-p="-1" ${S.ped.pag === 0 ? "disabled" : ""}>Anterior</button><button class="btn" data-p="1" ${S.ped.pag >= pags - 1 ? "disabled" : ""}>Próxima</button></div></div>`;
+  if (CELULAR.matches) {
+    $("#t-pedidos").innerHTML = `<div class="ped-cards">${pg.map((p) => `<div class="ped-card">
+        <div class="l1"><b>${esc(p["Pedido de Venda"])}</b>${statusEspera(p.idade)}</div>
+        <div class="l2"><span>${esc(p["Status Cockpit"])}</span><span>NF ${esc(p["Nota Fiscal"] ?? "–")}</span></div>
+        <div class="l3"><span><span class="pill"><i style="background:${CORES_CANAL[p.Canal]}"></i>${NOME_CANAL[p.Canal] || p.Canal} · ${esc(p["Depósito"])}</span> · ${esc(p.Transportadora ?? "sem transportadora")}</span><span>parado ${fmtHoras(p.parado)}</span></div>
+      </div>`).join("") || `<div class="vazio">Nenhum pedido encontrado</div>`}</div>${paginacao}`;
+    return;
+  }
   $("#t-pedidos").innerHTML = `<div class="tabela-wrap" style="max-height:620px"><table class="t"><thead><tr>${COLS_PED.map(([k, r]) =>
     `<th data-ord="${k}" class="${["Qtde Volume", "idade", "parado"].includes(k) ? "num" : ""}">${r}${S.ped.ord === k ? (S.ped.dir > 0 ? " ▲" : " ▼") : ""}</th>`).join("")}</tr></thead>
     <tbody>${pg.map((p) => `<tr>${COLS_PED.map(([k]) => cel(p, k)).join("")}</tr>`).join("") || `<tr><td colspan="${COLS_PED.length}" class="vazio">Nenhum pedido encontrado</td></tr>`}</tbody></table></div>
@@ -693,14 +742,18 @@ let tResize;
 addEventListener("resize", () => { clearTimeout(tResize); tResize = setTimeout(render, 150); });
 
 // ============================================================ tema
-$("#btn-tema").onclick = () => {
+function aplicaTema(t, salvar) {
   const r = document.documentElement;
-  const escuro = r.dataset.theme ? r.dataset.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
-  r.dataset.theme = escuro ? "light" : "dark";
-  try { localStorage.setItem("cockpit-tema", r.dataset.theme); } catch {}
+  r.dataset.theme = t;
+  document.querySelector('meta[name="theme-color"]').content = t === "dark" ? "#071F4D" : "#0A2F6E";
+  if (salvar) { r.dataset.temaEscolhido = "1"; try { localStorage.setItem("cockpit-tema", t); } catch {} }
   render();
-};
-try { const t = localStorage.getItem("cockpit-tema"); if (t) document.documentElement.dataset.theme = t; } catch {}
+}
+$("#btn-tema").onclick = () => aplicaTema(document.documentElement.dataset.theme === "dark" ? "light" : "dark", true);
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", (e) => {
+  if (!document.documentElement.dataset.temaEscolhido) aplicaTema(e.matches ? "dark" : "light", false);
+});
+document.querySelector('meta[name="theme-color"]').content = document.documentElement.dataset.theme === "dark" ? "#071F4D" : "#0A2F6E";
 
 // ============================================================ toast
 let tToast;
@@ -734,7 +787,7 @@ function progresso(i, nota) {
   if (nota) $("#prog-nota").textContent = nota;
 }
 function importar(arquivo) {
-  if (!arquivo) return;
+  if (!arquivo || MODO_CONSULTA()) return;
   progresso(0, "Na primeira importação o navegador baixa o Python (~15 s). As próximas são bem mais rápidas.");
   worker ??= new Worker("assets/worker.js");
   worker.onmessage = (e) => {
@@ -753,7 +806,7 @@ function importar(arquivo) {
 }
 $("#arquivo").onchange = (e) => { importar(e.target.files[0]); e.target.value = ""; };
 let arrasto = 0;
-addEventListener("dragenter", (e) => { if ([...e.dataTransfer.types].includes("Files")) { arrasto++; $("#soltar").hidden = false; } });
+addEventListener("dragenter", (e) => { if (!MODO_CONSULTA() && [...e.dataTransfer.types].includes("Files")) { arrasto++; $("#soltar").hidden = false; } });
 addEventListener("dragleave", () => { if (--arrasto <= 0) { arrasto = 0; $("#soltar").hidden = true; } });
 addEventListener("dragover", (e) => e.preventDefault());
 addEventListener("drop", (e) => { e.preventDefault(); arrasto = 0; $("#soltar").hidden = true; importar(e.dataTransfer.files[0]); });
@@ -829,6 +882,74 @@ setInterval(async () => {
     toast(`Nova base disponível (${fmtDataHora(d.meta.data_extracao)}).`, { rot: "Atualizar", fn: () => carregaPublicado() });
 }, 180000);
 setInterval(atualizaFrescor, 30000);
+
+// ============================================================ PWA: modo consulta, instalação, atualização
+// No celular e no app instalado o painel é só de consulta: sem importar/publicar.
+// ?modo=completo força os botões; ?modo=consulta força o modo leitura no computador.
+function MODO_CONSULTA() {
+  const q = new URLSearchParams(location.search).get("modo");
+  if (q === "completo") return false;
+  if (q === "consulta") return true;
+  return CELULAR.matches || TOQUE.matches || matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+}
+function aplicaModo() { document.documentElement.classList.toggle("consulta", MODO_CONSULTA()); }
+CELULAR.addEventListener("change", () => { aplicaModo(); render(); });
+aplicaModo();
+
+// atualizar ao tocar no selo de atualização
+$("#frescor").onclick = async () => {
+  const f = $("#frescor"); f.classList.add("girando");
+  const d = await carregaPublicado(true);
+  if (d && S.origem === "publicado") { prepara(d); render(); }
+  setTimeout(() => f.classList.remove("girando"), 400);
+  toast(d ? `Base de ${fmtDataHora(d.meta.data_extracao)} carregada${S.offline ? " (sem conexão)" : ""}.` : "Não foi possível buscar a base agora.");
+};
+// voltar ao app depois de um tempo busca a base mais nova
+let saiuEm = 0;
+document.addEventListener("visibilitychange", async () => {
+  if (document.hidden) { saiuEm = Date.now(); return; }
+  if (S.origem === "publicado" && Date.now() - saiuEm > 60000) {
+    const d = await carregaPublicado(true);
+    if (d && S.dash && d.meta.data_extracao !== S.dash.meta.data_extracao) { prepara(d); render(); toast(`Painel atualizado: base de ${fmtDataHora(d.meta.data_extracao)}.`); }
+    else atualizaFrescor();
+  }
+});
+addEventListener("online", () => carregaPublicado(true).then((d) => { if (d && S.origem === "publicado") { prepara(d); render(); } }));
+addEventListener("offline", () => { $("#faixa-offline").hidden = false; });
+
+// instalação (Android / Chrome / Edge)
+let pedidoInstalacao = null;
+addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); pedidoInstalacao = e; $("#btn-instalar").hidden = false; });
+$("#btn-instalar").onclick = async () => {
+  if (!pedidoInstalacao) return;
+  pedidoInstalacao.prompt();
+  const { outcome } = await pedidoInstalacao.userChoice;
+  if (outcome === "accepted") $("#btn-instalar").hidden = true;
+  pedidoInstalacao = null;
+};
+addEventListener("appinstalled", () => { $("#btn-instalar").hidden = true; toast("Cockpit instalado. Ele fica junto dos seus apps."); });
+// iPhone/iPad: não existe botão de instalar; mostramos a dica uma vez
+(function dicaIOS() {
+  const ios = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  let vista = false; try { vista = localStorage.getItem("cockpit-dica-ios") === "1"; } catch {}
+  if (ios && !navigator.standalone && !vista) $("#faixa-ios").hidden = false;
+  $("#btn-ios-fechar").onclick = () => { $("#faixa-ios").hidden = true; try { localStorage.setItem("cockpit-dica-ios", "1"); } catch {} };
+})();
+
+// service worker: funciona offline e avisa quando há versão nova do painel
+if ("serviceWorker" in navigator && window.isSecureContext) {
+  navigator.serviceWorker.register("sw.js").then((reg) => {
+    const avisar = (w) => toast("Nova versão do painel disponível.", { rot: "Atualizar", fn: () => w.postMessage("atualizar") });
+    if (reg.waiting && navigator.serviceWorker.controller) avisar(reg.waiting);
+    reg.addEventListener("updatefound", () => {
+      const w = reg.installing;
+      w && w.addEventListener("statechange", () => { if (w.state === "installed" && navigator.serviceWorker.controller) avisar(w); });
+    });
+    setInterval(() => reg.update().catch(() => {}), 30 * 60 * 1000);
+  }).catch(() => {});
+  let recarregou = false;
+  navigator.serviceWorker.addEventListener("controllerchange", () => { if (!recarregou) { recarregou = true; location.reload(); } });
+}
 
 // ============================================================ início
 function abaDoHash() {
