@@ -47,9 +47,14 @@ self.onmessage = async (e) => {
     self.postMessage({ tipo: "passo", i: 2 });
     const res = py.globals.get("rodar")(dados, e.data.nome);
     self.postMessage({ tipo: "passo", i: 3 });
-    const [dash, csv] = res.toJs();
+    const [dash, csv, anonPy, nomeAnon] = res.toJs();
+    // base crua com a coluna Destinatário em branco (é a que vai para o GitHub)
+    const anon = anonPy instanceof Uint8Array ? anonPy.slice()
+      : new Uint8Array(anonPy && anonPy.toJs ? anonPy.toJs() : anonPy);
+    if (anonPy && anonPy.destroy) anonPy.destroy();
     res.destroy(); dados.destroy();
-    self.postMessage({ tipo: "ok", dash, csv: "﻿" + csv, segundos: (performance.now() - t0) / 1000 });
+    self.postMessage({ tipo: "ok", dash, csv: "\ufeff" + csv, anon, nomeAnon: String(nomeAnon || e.data.nome),
+                       segundos: (performance.now() - t0) / 1000 });
   } catch (err) {
     const msg = String(err.message || err);
     const util = msg.split("\n").filter((l) => l.trim()).pop();
