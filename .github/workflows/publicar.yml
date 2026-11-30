@@ -1,13 +1,16 @@
 name: Processar base e publicar painel
 
+# O projeto fica na subpasta cockpit-logistico/ deste repositório.
 on:
   push:
     branches: [main]
     paths:
       - "data/entrada/**"
-      - "site/**"
-      - "pipeline/**"
-      - "config/**"
+      - "cockpit-logistico/data/entrada/**"
+      - "cockpit-logistico/site/**"
+      - "cockpit-logistico/pipeline/**"
+      - "cockpit-logistico/config/**"
+      - ".github/workflows/**"
   workflow_dispatch:
     inputs:
       reprocessar:
@@ -36,13 +39,22 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
+          cache-dependency-path: cockpit-logistico/requirements.txt
 
-      - run: pip install -r requirements.txt
+      - run: pip install -r cockpit-logistico/requirements.txt
+
+      - name: Trazer bases enviadas pelo painel (data/entrada na raiz)
+        run: |
+          mkdir -p cockpit-logistico/data/entrada
+          if ls data/entrada/* >/dev/null 2>&1; then
+            for f in data/entrada/*; do git mv "$f" cockpit-logistico/data/entrada/; done
+          fi
 
       - name: Tratar base(s) nova(s) com pandas
+        working-directory: cockpit-logistico
         run: |
           ARGS="--build-site _site"
-          if [ "${{ inputs.reprocessar }}" = "true" ] || git diff --name-only HEAD~1 HEAD 2>/dev/null | grep -qE '^(config|pipeline)/'; then
+          if [ "${{ inputs.reprocessar }}" = "true" ] || git diff --name-only HEAD~1 HEAD 2>/dev/null | grep -qE '^cockpit-logistico/(config|pipeline)/'; then
             ARGS="$ARGS --reprocessar-ultima"
           fi
           python pipeline/processar.py $ARGS
@@ -51,7 +63,8 @@ jobs:
         run: |
           git config user.name "cockpit-bot"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A data
+          git add -A cockpit-logistico/data
+          git add -A data 2>/dev/null || true
           if ! git diff --cached --quiet; then
             git commit -m "Base processada em $(TZ=America/Sao_Paulo date '+%d/%m %H:%M') por ${GITHUB_ACTOR}"
             git pull --rebase && git push
@@ -60,7 +73,7 @@ jobs:
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: _site
+          path: cockpit-logistico/_site
 
   deploy:
     needs: processar
