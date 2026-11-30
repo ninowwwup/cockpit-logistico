@@ -14,7 +14,7 @@ on:
   workflow_dispatch:
     inputs:
       reprocessar:
-        description: "Reaplicar as regras atuais na última base crua"
+        description: "Reaplicar as regras atuais em todo o histórico"
         type: boolean
         default: false
 
@@ -55,7 +55,7 @@ jobs:
         run: |
           ARGS="--build-site _site"
           if [ "${{ inputs.reprocessar }}" = "true" ] || git diff --name-only HEAD~1 HEAD 2>/dev/null | grep -qE '^cockpit-logistico/(config|pipeline)/'; then
-            ARGS="$ARGS --reprocessar-ultima"
+            ARGS="$ARGS --reprocessar-tudo"
           fi
           python pipeline/processar.py $ARGS
 
