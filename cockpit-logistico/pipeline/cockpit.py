@@ -77,18 +77,26 @@ def extrair_data_exportacao(nome_arquivo: str | None):
 
 
 # ----------------------------------------------------------------------------- privacidade
-def anonimizar_bruta(conteudo: bytes, nome_arquivo: str = "", coluna: str = "Destinatário"):
+def anonimizar_bruta(conteudo: bytes, nome_arquivo: str = "", coluna: str = "Destinatário",
+                     manter_transportadoras: set | None = None, manter_destinatarios: set | None = None):
     """Esvazia a coluna de nome do cliente mantendo TODO o resto da base crua igual
     (mesmas colunas, separador, codificação, quebras de linha e valores).
-    Retorna (bytes, nome_arquivo). Arquivos .xlsx são convertidos para CSV (;)."""
+    Linhas cuja transportadora está em `manter_transportadoras` (transferências, ex. O PROPRIO)
+    mantêm o destinatário. Retorna (bytes, nome_arquivo). Arquivos .xlsx viram CSV (;)."""
     import csv
+    manter = {normalizar_texto(t) for t in (manter_transportadoras or ())}
+    internos = {normalizar_texto(d) for d in (manter_destinatarios or ())}
+    eh_transf = lambda v: bool(manter) and normalizar_texto(_limpar_nome(v)) in manter
+    # sem lista de internos, mantém todo destinatário das transferências; com lista, só os internos
+    eh_interno = lambda d: not internos or normalizar_texto(_limpar_nome(d)) in internos
     if conteudo[:2] == b"\x1f\x8b":
         conteudo = gzip.decompress(conteudo)
         nome_arquivo = re.sub(r"\.gz$", "", nome_arquivo or "", flags=re.I)
     if conteudo[:2] == b"PK" or (nome_arquivo or "").lower().endswith((".xlsx", ".xls")):
         df = pd.read_excel(io.BytesIO(conteudo), dtype=str)
         if coluna in df.columns:
-            df[coluna] = ""
+            keep = (df["Transportadora"].map(eh_transf) & df[coluna].map(eh_interno)) if "Transportadora" in df.columns else False
+            df[coluna] = df[coluna].where(keep, "")
         nome = re.sub(r"\.xlsx?$", ".csv", nome_arquivo or "base.xlsx", flags=re.I)
         return df.to_csv(index=False, sep=";").encode("utf-8-sig"), nome
     enc = "utf-8"
@@ -107,8 +115,9 @@ def anonimizar_bruta(conteudo: bytes, nome_arquivo: str = "", coluna: str = "Des
     if coluna not in cab:
         return conteudo, nome_arquivo
     i = cab.index(coluna)
+    it = cab.index("Transportadora") if "Transportadora" in cab else None
     for r in linhas[1:]:
-        if len(r) > i:
+        if len(r) > i and not (it is not None and len(r) > it and eh_transf(r[it]) and eh_interno(r[i])):
             r[i] = ""
     out = io.StringIO(newline="")
     csv.writer(out, delimiter=sep, lineterminator=fim).writerows(linhas)
@@ -159,7 +168,10 @@ def _mapas(regras: dict):
 
 
 def tratar(df_bruto: pd.DataFrame, regras: dict, nome_arquivo: str = ""):
-    """Aplica as regras e devolve (base_tratada, relatorio_qualidade, data_extracao)."""
+    """Aplica as regras e devolve (base_tratada, relatorio_qualidade, data_extracao, transferencias).
+
+    Transferências = pedidos das transportadoras excluídas (ex. O PROPRIO), de qualquer depósito,
+    com o Destinatário (loja/CD de destino)."""
     dep_canal, st_map = _mapas(regras)
     df = df_bruto.copy()
     q = {"linhas_lidas": int(len(df))}
@@ -199,6 +211,8 @@ def tratar(df_bruto: pd.DataFrame, regras: dict, nome_arquivo: str = ""):
     outros = df.loc[m_outro_dep & ~m_proprio, "Classificação Tipo Pedido"].value_counts()
     q["removido_outros_depositos"] = {str(k): int(v) for k, v in outros.items()}
 
+    transf = df[m_proprio].copy()
+    df_bruto_datas = df[COLS_DATA]  # inclui transferências (para a data de extração de reserva)
     df = df[~(m_proprio | m_sem_class | m_outro_dep)].copy()
 
     # Duplicidades de pedido (mantém a ocorrência mais recente)
@@ -222,18 +236,130 @@ def tratar(df_bruto: pd.DataFrame, regras: dict, nome_arquivo: str = ""):
     data_ext = extrair_data_exportacao(nome_arquivo)
     q["data_extracao_origem"] = "nome do arquivo" if data_ext else "maior data da base"
     if data_ext is None:
-        data_ext = pd.concat([df[c] for c in COLS_DATA]).max().to_pydatetime()
+        todas = pd.concat([df_bruto_datas[c] for c in COLS_DATA]).max()
+        data_ext = (todas if pd.notna(todas) else pd.Timestamp(datetime.now(TZ_BR).replace(tzinfo=None))).to_pydatetime()
 
     ordem = ["Canal", "Centro", "Depósito", "Tipo Pedido", "Pedido de Venda", "Nota Fiscal",
              "Status WMS", "Status Cockpit", "Transportadora", "Onda", "Carga", "Destinatário",
              *COLS_QTD, *COLS_DATA]
     df = df[ordem].reset_index(drop=True)
-    return df, q, data_ext
+    transf["Status Cockpit"] = transf["Status Cockpit"].fillna("0. Status não mapeado")
+    transf["Centro"] = transf["Centro"].fillna("Sem classificação")
+    transf["Depósito"] = transf["Depósito"].fillna("–")
+    transf = transf[~transf["Pedido de Venda"].duplicated(keep="last")]
+    transf = transf[ordem].reset_index(drop=True)
+    return df, q, data_ext, transf
+
+
+# ----------------------------------------------------------------------------- prazo por canal
+ABERTAS_PRAZO = ("1.", "2.", "3.", "4.")   # etapas ainda não faturadas
+FATURADAS_PRAZO = ("5.", "6.")             # faturado aguardando coleta e expedido
+
+
+def classificar_prazo(base: pd.DataFrame, regras: dict, ref) -> pd.DataFrame:
+    """Acrescenta 'Prazo (h)', 'Limite prazo' e 'Situação prazo' (cadastro → faturamento, horas corridas).
+
+    Abertos (etapas 1–4): No prazo / Em risco (idade ≥ prazo_risco_pct do prazo) / Atrasado (idade > prazo).
+    Sem data de cadastro → sem situação.
+    Faturados (etapas 5–6): Faturado no prazo / Faturado fora do prazo; sem data → Sem data de faturamento.
+    Cancelados e status não mapeados ficam sem situação."""
+    b = base.copy()
+    prazos = regras.get("prazos_faturamento_horas", {})
+    risco = float(regras.get("prazo_risco_pct", 0.75))
+    ref = pd.Timestamp(ref)
+    b["Prazo (h)"] = b["Canal"].map(prazos).astype("float")
+    b["Limite prazo"] = b["Cadastrada em"] + pd.to_timedelta(b["Prazo (h)"], unit="h")
+    etapa = b["Status Cockpit"].astype(str).str[:2]
+    idade = (ref - b["Cadastrada em"]).dt.total_seconds() / 3600
+    gasto = (b["Faturado em"] - b["Cadastrada em"]).dt.total_seconds() / 3600
+    tem_cad = b["Cadastrada em"].notna()
+    aberto = etapa.isin(ABERTAS_PRAZO) & b["Prazo (h)"].notna() & tem_cad
+    faturado = etapa.isin(FATURADAS_PRAZO) & b["Prazo (h)"].notna() & tem_cad
+    sit = pd.Series(pd.NA, index=b.index, dtype="object")
+    sit[aberto] = np.select(
+        [idade[aberto] > b.loc[aberto, "Prazo (h)"], idade[aberto] >= risco * b.loc[aberto, "Prazo (h)"]],
+        ["Atrasado", "Em risco"], "No prazo")
+    com_data = faturado & b["Faturado em"].notna()
+    sit[com_data] = np.where(gasto[com_data] <= b.loc[com_data, "Prazo (h)"],
+                             "Faturado no prazo", "Faturado fora do prazo")
+    sit[faturado & b["Faturado em"].isna()] = "Sem data de faturamento"
+    b["Situação prazo"] = sit
+    return b
+
+
+# ----------------------------------------------------------------------------- comparativo entre bases
+def ler_tratada(conteudo: bytes) -> pd.DataFrame:
+    """Lê a tratada.csv(.gz) publicada (sep ';', datas dd/mm/aaaa hh:mm:ss) de volta para DataFrame."""
+    if conteudo[:2] == b"\x1f\x8b":
+        conteudo = gzip.decompress(conteudo)
+    df = pd.read_csv(io.BytesIO(conteudo), sep=";", dtype=str, encoding="utf-8-sig")
+    for c in COLS_DATA:
+        if c in df.columns:
+            df[c] = pd.to_datetime(df[c], format="%d/%m/%Y %H:%M:%S", errors="coerce")
+    return df
+
+
+def _etapa(s: pd.Series) -> pd.Series:
+    return pd.to_numeric(s.astype("string").str.extract(r"^(\d)\.")[0], errors="coerce").fillna(0).astype(int)
+
+
+def comparar_bases(atual: pd.DataFrame, anterior: pd.DataFrame, regras: dict) -> pd.DataFrame:
+    """Classifica cada pedido pela mudança entre a base anterior e a atual.
+
+    `atual` já passou por classificar_prazo (usa 'Situação prazo' para 'Travado').
+    O status da base anterior é re-mapeado pelas regras atuais a partir do 'Status WMS'."""
+    _, st_map = _mapas(regras)
+    dims = ["Canal", "Centro", "Depósito"]
+    ant = anterior.drop_duplicates("Pedido de Venda", keep="last").copy()
+    remap = ant["Status WMS"].map(lambda x: st_map.get(normalizar_texto(x)))
+    ant["Status Cockpit"] = remap.fillna(ant["Status Cockpit"])
+    datas = [c for c in COLS_DATA if c in atual.columns and c in ant.columns]
+    a = atual[["Pedido de Venda", *dims, "Status WMS", "Status Cockpit", "Cadastrada em", *datas[1:],
+               *(["Situação prazo"] if "Situação prazo" in atual.columns else [])]]
+    p = ant[["Pedido de Venda", *dims, "Status WMS", "Status Cockpit", *datas]]
+    m = a.merge(p, on="Pedido de Venda", how="outer", suffixes=("", "_ant"), indicator=True)
+    for d in dims:
+        m[d] = m[d].fillna(m[d + "_ant"])
+
+    e_at, e_an = _etapa(m["Status Cockpit"]), _etapa(m["Status Cockpit_ant"])
+    mexeu = (m["Status WMS"].fillna("") != m["Status WMS_ant"].fillna(""))
+    for c in datas:
+        x, y = m[c], m[c + "_ant"]
+        mexeu |= ~((x == y) | (x.isna() & y.isna()))
+    ambos = m["_merge"] == "both"
+    atrasado = m.get("Situação prazo", pd.Series(pd.NA, index=m.index)).eq("Atrasado").fillna(False)
+    inicio_atual = atual["Cadastrada em"].min()
+
+    mud = np.select(
+        [m["_merge"] == "left_only",
+         (m["_merge"] == "right_only") & (m["Cadastrada em_ant"] < inicio_atual),
+         m["_merge"] == "right_only",
+         ambos & ((e_at == 0) | (e_an == 0)) & mexeu,
+         ambos & ((e_at == 0) | (e_an == 0)),
+         ambos & e_an.isin([6, 7]) & (e_at == e_an),
+         ambos & (e_at == 7),
+         ambos & (e_at == 6) & (e_an < 6),
+         ambos & (e_at > e_an),
+         ambos & (e_at < e_an),
+         ambos & mexeu,
+         ambos & atrasado],
+        ["Entrou", "Saiu da janela", "Não encontrado", "Andou na etapa", "Sem movimento", "Concluído", "Cancelado", "Expedido",
+         "Avançou", "Voltou de etapa", "Andou na etapa", "Travado"],
+        "Sem movimento")
+    out = m[["Pedido de Venda", *dims]].copy()
+    out["Status anterior"] = m["Status Cockpit_ant"]
+    out["Status atual"] = m["Status Cockpit"]
+    out["Mudança"] = mud
+    return out.reset_index(drop=True)
 
 
 # ----------------------------------------------------------------------------- agregações
 def _d(s: pd.Series) -> pd.Series:
     return s.dt.strftime("%Y-%m-%d")
+
+
+def _iso(t):
+    return None if pd.isna(t) else pd.Timestamp(t).strftime("%Y-%m-%dT%H:%M:%S")
 
 
 def _registros(df: pd.DataFrame) -> dict:
@@ -256,14 +382,16 @@ def _stats_horas(s: pd.Series) -> dict:
 
 
 def construir_dashboard(base: pd.DataFrame, qualidade: dict, data_ext: datetime,
-                        regras: dict, nome_arquivo: str = "") -> dict:
+                        regras: dict, nome_arquivo: str = "", anterior: pd.DataFrame | None = None,
+                        ext_anterior: datetime | None = None,
+                        transferencias: pd.DataFrame | None = None) -> dict:
     dims = ["Canal", "Centro", "Depósito"]
     abertos_status = regras["status_no_acompanhamento"]
     col_data = regras.get("coluna_data_acompanhamento", "Cadastrada em")
     ref = pd.Timestamp(data_ext)
     dia_ref = ref.normalize()
 
-    b = base.copy()
+    b = classificar_prazo(base, regras, ref)
     b["_dia"] = _d(b[col_data])
 
     # 1) Acompanhamento Geral (cubo para a dinâmica) -------------------------
@@ -334,6 +462,41 @@ def construir_dashboard(base: pd.DataFrame, qualidade: dict, data_ext: datetime,
     for c in ("espera_max_h", "espera_media_h", "fat_exp_mediana_h"):
         transp[c] = transp[c].round(1)
 
+    # 6b) Prazo: faturados por dia de faturamento (para o % no prazo) ---------
+    # Dias logo após o início da exportação ficam de fora: os faturados neles que foram cadastrados
+    # antes da janela (justamente os atrasados) não estão na base e inflariam o % no prazo.
+    ini_sla = dia_ref - pd.Timedelta(days=int(regras.get("dias_sla", 14)) - 1)
+    sla_cortado = False
+    if b["Cadastrada em"].notna().any():
+        cobertura = b["Cadastrada em"].min().normalize() + pd.Timedelta(days=int(regras.get("sla_dias_cobertura", 7)))
+        sla_cortado = cobertura > ini_sla
+        ini_sla = max(ini_sla, cobertura)
+    f = b[b["Situação prazo"].isin(["Faturado no prazo", "Faturado fora do prazo"]) & (b["Faturado em"] >= ini_sla)]
+    sla = (f.assign(data=_d(f["Faturado em"]), ok=(f["Situação prazo"] == "Faturado no prazo").astype(int))
+             .groupby(dims + ["data"], dropna=False)
+             .agg(faturados=("ok", "size"), no_prazo=("ok", "sum")).reset_index())
+    qualidade["sem_data_faturamento"] = int((b["Situação prazo"] == "Sem data de faturamento").sum())
+
+    # 6c) Comparativo com a base anterior ------------------------------------
+    comparativo, mud = None, None
+    if anterior is not None and ext_anterior is not None and pd.Timestamp(ext_anterior) < ref:
+        try:
+            mud = comparar_bases(b, anterior, regras)
+        except Exception as e:  # base anterior incompatível: segue sem comparativo
+            qualidade["comparativo_erro"] = f"{type(e).__name__}: {e}"
+            mud = None
+    if mud is not None:
+        resumo = mud.groupby(dims + ["Mudança"], dropna=False).size().rename("pedidos").reset_index()
+        matriz = (mud[mud["Status anterior"].notna() & mud["Status atual"].notna()]
+                  .groupby(dims + ["Status anterior", "Status atual"], dropna=False).size()
+                  .rename("pedidos").reset_index().rename(columns={"Status atual": "status"}))
+        comparativo = {
+            "base_anterior": pd.Timestamp(ext_anterior).strftime("%Y-%m-%dT%H:%M:%S"),
+            "horas": round((ref - pd.Timestamp(ext_anterior)).total_seconds() / 3600, 1),
+            "resumo": _registros(resumo),
+            "matriz": _registros(matriz),
+        }
+
     # 7) Pedidos em aberto (detalhe para aging e drill-down) ------------------
     priv = regras.get("privacidade", {})
     pedidos = None
@@ -341,10 +504,32 @@ def construir_dashboard(base: pd.DataFrame, qualidade: dict, data_ext: datetime,
         cols = ["Canal", "Centro", "Depósito", "Pedido de Venda", "Nota Fiscal", "Status WMS",
                 "Status Cockpit", "Transportadora", "Onda", "Carga", "Qtde Uni", "Qtde SKU",
                 "Qtde Volume", "Cadastrada em", "Onda Gerada em", "Separado em",
-                "Conferido em", "Faturado em"]
+                "Conferido em", "Faturado em", "Prazo (h)", "Limite prazo", "Situação prazo"]
         if not priv.get("remover_destinatario_na_publicacao", True):
             cols.insert(6, "Destinatário")
-        pedidos = _registros(ab[cols].sort_values("Cadastrada em"))
+        ab_det = b[b["Status Cockpit"].isin(abertos_status)]
+        if mud is not None:
+            ab_det = ab_det.merge(mud[["Pedido de Venda", "Status anterior", "Mudança"]],
+                                  on="Pedido de Venda", how="left")
+            cols += ["Status anterior", "Mudança"]
+        pedidos = _registros(ab_det[cols].sort_values("Cadastrada em"))
+
+    # 7b) Transferências (O PROPRIO), com destinatário --------------------------
+    transf_pub = None
+    if transferencias is not None and priv.get("publicar_transferencias", True):
+        t = transferencias.copy()
+        t["Status Cockpit"] = t["Status Cockpit"].astype(str)
+        internos = {normalizar_texto(d) for d in regras.get("destinatarios_internos", [])}
+        vazio = t["Destinatário"].map(_limpar_nome) == ""  # histórico antigo gravado sem destinatário
+        interno = t["Destinatário"].map(lambda d: normalizar_texto(_limpar_nome(d)) in internos) if internos \
+            else pd.Series(True, index=t.index)
+        interno = interno | vazio
+        # O PROPRIO para um destinatário de fora = cliente retirando com veículo próprio: nome não é publicado
+        t["Tipo"] = np.where(interno, "Transferência", "Retirada pelo cliente")
+        t["Destinatário"] = t["Destinatário"].where(interno & ~vazio)
+        transf_pub = _registros(t[["Tipo", "Centro", "Depósito", "Tipo Pedido", "Pedido de Venda", "Nota Fiscal",
+                                   "Destinatário", "Status WMS", "Status Cockpit", "Transportadora", "Onda",
+                                   "Carga", *COLS_QTD, *COLS_DATA]].sort_values("Cadastrada em"))
 
     # 8) KPIs consolidados -----------------------------------------------------
     def conta(m):
@@ -365,17 +550,20 @@ def construir_dashboard(base: pd.DataFrame, qualidade: dict, data_ext: datetime,
             "versao_regras": regras.get("versao_regras"),
             "arquivo": nome_arquivo,
             "data_extracao": ref.strftime("%Y-%m-%dT%H:%M:%S"),
+            "sla_inicio": ini_sla.strftime("%Y-%m-%d"),
+            "sla_cortado_pela_janela": bool(sla_cortado),
             "processado_em": datetime.now(TZ_BR).strftime("%Y-%m-%dT%H:%M:%S"),
             "periodo_base": {
-                "inicio": b["Cadastrada em"].min().strftime("%Y-%m-%dT%H:%M:%S"),
-                "fim": b["Cadastrada em"].max().strftime("%Y-%m-%dT%H:%M:%S"),
+                "inicio": _iso(b["Cadastrada em"].min()),
+                "fim": _iso(b["Cadastrada em"].max()),
             },
         },
         "qualidade": qualidade,
         "regras": {k: regras[k] for k in ("canais", "ordem_canais", "status_cockpit",
                                          "status_no_acompanhamento", "transportadoras_excluidas",
                                          "faixas_aging_horas", "flag_atualizacao_horas",
-                                         "dias_leadtime")},
+                                         "dias_leadtime", "prazos_faturamento_horas", "prazo_risco_pct",
+                                         "dias_sla") if k in regras},
         "kpis": kpis,
         "acompanhamento": _registros(acomp),
         "status": _registros(status),
@@ -383,6 +571,9 @@ def construir_dashboard(base: pd.DataFrame, qualidade: dict, data_ext: datetime,
         "hora": _registros(hora),
         "leadtime": lead,
         "transportadoras": _registros(transp),
+        "sla": _registros(sla),
+        "comparativo": comparativo,
+        "transferencias": transf_pub,
         "pedidos_abertos": pedidos,
     }
 
@@ -393,9 +584,13 @@ def base_para_publicar(base: pd.DataFrame, regras: dict) -> pd.DataFrame:
     return base
 
 
-def processar(conteudo: bytes, nome_arquivo: str, regras: dict):
-    """Ponto de entrada único: bytes -> (base_tratada, dashboard_dict)."""
+def processar(conteudo: bytes, nome_arquivo: str, regras: dict,
+              anterior: pd.DataFrame | None = None, ext_anterior: datetime | None = None):
+    """Ponto de entrada único: bytes -> (base_tratada, dashboard_dict).
+
+    `anterior` (de ler_tratada) e `ext_anterior` habilitam o comparativo; só é feito se a
+    base anterior for mais antiga que esta."""
     bruto = ler_base(conteudo, nome_arquivo)
-    base, qualidade, data_ext = tratar(bruto, regras, nome_arquivo)
-    dash = construir_dashboard(base, qualidade, data_ext, regras, nome_arquivo)
+    base, qualidade, data_ext, transf = tratar(bruto, regras, nome_arquivo)
+    dash = construir_dashboard(base, qualidade, data_ext, regras, nome_arquivo, anterior, ext_anterior, transf)
     return base, dash

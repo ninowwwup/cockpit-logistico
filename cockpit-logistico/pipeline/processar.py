@@ -69,10 +69,46 @@ def resumo_snapshot(dash: dict) -> dict:
     }
 
 
+def base_anterior(dados: Path, ext) -> tuple:
+    """Tratada mais recente do histórico com extração anterior a `ext` -> (DataFrame, datetime) ou (None, None)."""
+    if ext is None:
+        return None, None
+    alvo = ext.strftime("%Y-%m-%dT%H:%M:%S")
+    melhor = None
+    idx = dados / "publicado" / "historico.json"
+    if idx.exists():  # caminho rápido: índice tem extração e pasta de cada base
+        try:
+            for h in json.loads(idx.read_text("utf-8")):
+                pasta = Path(h["pasta"])
+                pasta = pasta if pasta.is_absolute() else RAIZ / pasta
+                if not (pasta / "tratada.csv.gz").exists():
+                    pasta = dados / "historico" / h["data_extracao"][:10] / Path(h["pasta"]).name
+                if h["data_extracao"] < alvo and (pasta / "tratada.csv.gz").exists() and \
+                        (melhor is None or h["data_extracao"] > melhor[0]):
+                    melhor = (h["data_extracao"], pasta)
+        except Exception:
+            melhor = None
+    for d in ([] if melhor else (dados / "historico").glob("*/*/dashboard.json")):
+        if not (d.parent / "tratada.csv.gz").exists():
+            continue
+        try:
+            e = json.loads(d.read_text("utf-8"))["meta"]["data_extracao"]
+        except Exception:
+            continue
+        if e < alvo and (melhor is None or e > melhor[0]):
+            melhor = (e, d.parent)
+    if melhor is None:
+        return None, None
+    from datetime import datetime
+    df = cockpit.ler_tratada((melhor[1] / "tratada.csv.gz").read_bytes())
+    return df, datetime.fromisoformat(melhor[0])
+
+
 def processar_arquivo(caminho: Path, regras: dict, dados: Path) -> dict:
     conteudo = caminho.read_bytes()
     nome = caminho.name
-    base, dash = cockpit.processar(conteudo, nome, regras)
+    anterior, ext_ant = base_anterior(dados, cockpit.extrair_data_exportacao(nome))
+    base, dash = cockpit.processar(conteudo, nome, regras, anterior=anterior, ext_anterior=ext_ant)
 
     ext = dash["meta"]["data_extracao"]  # 2026-11-29T18:59:14
     pasta = dados / "historico" / ext[:10] / f"{ext[11:13]}{ext[14:16]}__{Path(nome).stem.replace('.csv', '')}"
@@ -82,17 +118,20 @@ def processar_arquivo(caminho: Path, regras: dict, dados: Path) -> dict:
     #    todas as demais colunas e valores ficam exatamente como vieram do WMS.
     bruta, nome_b = conteudo, nome
     if regras.get("privacidade", {}).get("anonimizar_destinatario_na_bruta", False):
-        bruta, nome_b = cockpit.anonimizar_bruta(conteudo, nome)
+        bruta, nome_b = cockpit.anonimizar_bruta(
+            conteudo, nome, manter_transportadoras=set(regras.get("transportadoras_excluidas", [])),
+            manter_destinatarios=set(regras.get("destinatarios_internos", [])))
     elif bruta[:2] == b"\x1f\x8b":
         bruta = gzip.decompress(bruta)
     nome_bruta = "bruta" + "".join(Path(nome_b.replace(".gz", "")).suffixes or [".csv"]) + ".gz"
-    with gzip.open(pasta / nome_bruta, "wb") as f:
+    # mtime=0: mesmo conteúdo -> mesmos bytes (reprocessar não reescreve o histórico no git à toa)
+    with open(pasta / nome_bruta, "wb") as raw, gzip.GzipFile(fileobj=raw, mode="wb", mtime=0) as f:
         f.write(bruta)
 
     # 2) Base tratada
     publicar = cockpit.base_para_publicar(base, regras)
     publicar.to_csv(pasta / "tratada.csv.gz", index=False, sep=";", encoding="utf-8-sig",
-                    date_format="%d/%m/%Y %H:%M:%S", compression="gzip")
+                    date_format="%d/%m/%Y %H:%M:%S", compression={"method": "gzip", "mtime": 0})
 
     # 3) Dashboard
     salvar_json(dash, pasta / "dashboard.json")
@@ -141,6 +180,23 @@ def reconstruir_ultima_bruta(dados: Path):
     return tmp
 
 
+def reprocessar_tudo(dados: Path, regras: dict) -> int:
+    """Reaplica as regras atuais em todas as bases cruas do histórico, da mais antiga à mais nova.
+    Refaz base tratada, visões, índice do histórico e a versão publicada."""
+    import tempfile
+    brutas = sorted((dados / "historico").glob("*/*/bruta.*.gz"))
+    pub = dados / "publicado"
+    for arq in ("dashboard.json", "historico.json", "base_tratada.csv.gz"):
+        (pub / arq).unlink(missing_ok=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        for b in brutas:
+            nome = b.parent.name.split("__", 1)[-1] + "".join(Path(b.name).suffixes[:-1])
+            orig = Path(tmp) / nome
+            orig.write_bytes(gzip.decompress(b.read_bytes()))
+            processar_arquivo(orig, regras, dados)
+    return len(brutas)
+
+
 def build_site(destino: Path, dados: Path):
     if destino.exists():
         shutil.rmtree(destino)
@@ -172,6 +228,8 @@ def main():
     ap.add_argument("--regras", default=str(RAIZ / "config" / "regras.json"))
     ap.add_argument("--manter-entrada", action="store_true", help="não apaga os arquivos de entrada")
     ap.add_argument("--build-site")
+    ap.add_argument("--reprocessar-tudo", action="store_true",
+                    help="reaplica as regras atuais em todas as bases cruas do histórico")
     ap.add_argument("--reprocessar-ultima", action="store_true",
                     help="reaplica as regras atuais na base crua mais recente do histórico")
     a = ap.parse_args()
@@ -182,7 +240,10 @@ def main():
         p for p in Path(a.entrada).glob("*") if p.is_file() and not p.name.startswith(".")
         and p.suffix.lower() in (".csv", ".gz", ".xlsx", ".txt"))
 
-    if a.reprocessar_ultima and not arquivos:
+    if a.reprocessar_tudo:
+        n = reprocessar_tudo(dados, regras)
+        print(f"↻ {n} bases do histórico reprocessadas com as regras atuais")
+    if a.reprocessar_ultima and not arquivos and not a.reprocessar_tudo:
         ult = reconstruir_ultima_bruta(dados)
         if ult:
             print(f"↻ reprocessando {ult.name} com as regras atuais")
