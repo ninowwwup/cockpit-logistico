@@ -2,6 +2,8 @@
 
 Painel gerencial publicado no GitHub Pages. A cada nova exportação do Senior WMS, o sistema lê a base crua, aplica as regras de tratamento com **pandas** e atualiza todas as visões, incluindo as três dinâmicas (E-commerce, Lojas e Garantia) que hoje são montadas à mão e enviadas no WhatsApp.
 
+**Painel:** https://ninowwwup.github.io/cockpit-logistico/
+
 ## Como atualizar o painel
 
 | Jeito | Quando usar |
@@ -13,6 +15,14 @@ Painel gerencial publicado no GitHub Pages. A cada nova exportação do Senior W
 O topo da página mostra **há quanto tempo a base foi extraída do WMS** (o número no nome `Exportacao_<número>.csv` é o horário exato da extração):
 🟢 até 2 h · 🟡 até 4 h · 🔴 acima disso. A aba do navegador também mostra a cor. Os limites ficam em `config/regras.json`.
 
+## App no celular (PWA)
+- Abra o link do painel no celular e instale: no **Android/Chrome**, toque em **Instalar app** (ou menu ⋮ › *Instalar app*); no **iPhone/Safari**, toque em **Compartilhar › Adicionar à Tela de Início**.
+- No celular, no tablet e no app instalado o painel é **só de consulta**: os botões de importar e publicar não aparecem. Para forçar os botões, use `?modo=completo` no link; para testar o modo consulta no computador, `?modo=consulta`.
+- Sem internet, o app mostra a última base salva no aparelho, com o aviso "Sem conexão".
+- Tocar no selo de atualização (topo) busca a base mais nova. Ao voltar para o app depois de 1 minuto, ele atualiza sozinho.
+- Nas dinâmicas, **Compartilhar** envia a imagem direto para o WhatsApp pelo menu do celular.
+- Os ícones PNG do app são gerados automaticamente na publicação, a partir de `site/icons/*.svg`.
+
 ## Regras de tratamento (`config/regras.json`)
 
 1. Remove a transportadora **O PROPRIO** (transferências entre filiais).
@@ -20,8 +30,6 @@ O topo da página mostra **há quanto tempo a base foi extraída do WMS** (o nú
 3. Define o canal pelo depósito: **E-commerce** B110/B149 · **Lojas** B114/B130 · **Garantia** B412/B413/B416. Qualquer outro depósito é removido (e aparece no painel de qualidade).
 4. Converte o status do WMS no status do cockpit (1. Importado/Gerar Onda … 7. Cancelado).
 5. A dinâmica *Acompanhamento Geral* conta pedidos de venda por **data de cadastro** × status 1 a 5 (sem expedidos e cancelados).
-
-Validação: com a base de 29/11 18:59, as três dinâmicas batem com o relatório manual (5.131 / 205 / 313 pedidos). A única diferença é **1 pedido** de E-commerce de 23/11 que está em "5. Faturado" na exportação e em "4. Enviado Faturamento" no relatório manual, provavelmente porque mudou de status entre uma extração e outra.
 
 Ao alterar as regras, o GitHub reprocessa sozinho a última base crua com as regras novas.
 
@@ -34,14 +42,6 @@ data/historico/AAAA-MM-DD/HHMM__Exportacao_xxx/
     dashboard.json    visões calculadas daquela extração
 data/publicado/       o que o site mostra (última extração + índice do histórico)
 ```
-
-## Configuração inicial (uma vez)
-
-1. Crie o repositório no GitHub e envie esta pasta.
-2. **Settings › Pages › Build and deployment › Source: GitHub Actions.**
-3. **Settings › Actions › General › Workflow permissions: Read and write.**
-4. Coloque uma exportação em `data/entrada/` (ou rode *Actions › Processar base e publicar painel › Run workflow*).
-5. O endereço fica `https://<usuario>.github.io/<repositorio>/`.
 
 ### Token para o botão "Publicar para o time"
 GitHub › Settings › Developer settings › **Fine-grained tokens** › *Generate new token*
@@ -60,6 +60,7 @@ O token fica salvo só no navegador de quem publica.
 config/regras.json          parâmetros de negócio
 pipeline/cockpit.py         tratamento (o mesmo arquivo roda no Actions e no navegador via Pyodide)
 pipeline/processar.py       linha de comando: processa data/entrada, salva histórico, monta o site
-site/                       página (HTML/CSS/JS sem dependências; gráficos em SVG próprio)
-.github/workflows/          automação de processamento e publicação
+pipeline/icones.py          gera os ícones PNG do app a partir dos SVG
+site/                       página, PWA (manifest + service worker) e ícones
+.github/workflows/          automação de processamento e publicação (na raiz do repositório)
 ```
