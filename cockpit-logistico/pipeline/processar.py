@@ -151,6 +151,16 @@ def build_site(destino: Path, dados: Path):
     if (dados / "publicado").exists():
         shutil.copytree(dados / "publicado", destino / "data", dirs_exist_ok=True)
     (destino / ".nojekyll").write_text("")
+    # PWA: versão do service worker muda a cada publicação (força o app a se atualizar)
+    from datetime import datetime
+    sw = destino / "sw.js"
+    if sw.exists():
+        sw.write_text(sw.read_text("utf-8").replace("__VERSAO__", datetime.now().strftime("%Y%m%d%H%M%S")), "utf-8")
+    try:
+        import icones
+        icones.gerar(destino / "icons")
+    except Exception as e:  # noqa: BLE001
+        print(f"⚠ ícones PNG não gerados: {e}")
     print(f"✔ site montado em {destino}")
 
 
