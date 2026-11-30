@@ -1,8 +1,9 @@
 {
   "_comentario": "Parâmetros de tratamento da base Senior WMS. Edite aqui para mudar regras sem mexer no código.",
-  "versao_regras": "2026-11-29",
+  "versao_regras": "2026-11-30",
 
   "transportadoras_excluidas": ["O PROPRIO"],
+  "destinatarios_internos": ["SPRINGER CARRIER LTDA"],
 
   "canais": {
     "E-COMMERCE": ["B110", "B149"],
@@ -12,7 +13,7 @@
   "ordem_canais": ["E-COMMERCE", "LOJAS", "GARANTIA"],
 
   "status_cockpit": {
-    "1. Importado / Gerar Onda": ["IMPORTADO", "COM CORTE", "AG FORMACAO DE ROMANEIO", "AGUARDANDO FORMACAO DE ROMANEIO", "GERADO COM CORTE"],
+    "1. Importado / Gerar Onda": ["IMPORTADO", "COM CORTE", "AG FORMACAO DE ROMANEIO", "AG FORMACAO DE ROMANEIO ONDA", "AGUARDANDO FORMACAO DE ROMANEIO", "GERADO COM CORTE", "GERADA COM CORTE"],
     "2. Separação Iniciada": ["AG SEPARACAO", "AGUARDANDO SEPARACAO", "SEPARACAO INICIADA"],
     "3. Separação Concluída / Conferência": ["SEPARACAO CONCLUIDA", "CONFERENCIA INICIADA", "CONFERENCIA CONCLUIDA"],
     "4. Enviado Faturamento": ["ENVIADO PARA FATURAMENTO"],
@@ -25,6 +26,12 @@
   "coluna_data_acompanhamento": "Cadastrada em",
 
   "faixas_aging_horas": [24, 48, 72],
+
+  "_prazos": "Prazo do cadastro até o faturamento, em horas corridas, por canal. 'Em risco' quando já consumiu prazo_risco_pct do prazo.",
+  "prazos_faturamento_horas": { "E-COMMERCE": 48, "LOJAS": 24, "GARANTIA": 24 },
+  "prazo_risco_pct": 0.75,
+  "sla_dias_cobertura": 7,
+  "dias_sla": 14,
 
   "flag_atualizacao_horas": { "verde_ate": 2, "amarelo_ate": 4 },
 
