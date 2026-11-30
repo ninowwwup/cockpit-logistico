@@ -9,7 +9,7 @@ const S = {
   aba: "visao",
   local: null,            // { arquivo: File, csv: string, nome }
   publicadoExtracao: null,
-  ped: { busca: "", status: "TODOS", aging: "TODOS", ord: "idade", dir: -1, pag: 0 },
+  ped: { busca: "", status: "TODOS", prazo: "TODOS", mud: "TODOS", ord: "idade", dir: -1, pag: 0 },
 };
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -51,6 +51,47 @@ const fmtIdade = (min) => {
 };
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
+// prazo de faturamento: cores de estado (sempre com rótulo, nunca só a cor)
+const SIT_COR = {
+  "No prazo": "var(--good)", "Em risco": "var(--warning)", "Atrasado": "var(--critical)",
+  "Faturado no prazo": "var(--good)", "Faturado fora do prazo": "var(--critical)", "Sem data de faturamento": "var(--axis)",
+};
+const SIT_ABERTAS = ["No prazo", "Em risco", "Atrasado"];
+const fmtPct = (v) => (v == null || !isFinite(v) ? "–" : `${nf1.format(v * 100)}%`);
+function mudPill(p) {
+  const m = p["Mudança"];
+  if (!m) return "–";
+  const t = p["Status anterior"] ? `Antes: ${p["Status anterior"]}` : "Não estava na base anterior";
+  return `<span class="pill" title="${esc(t)}"><i style="background:${MUD_COR[m] || "var(--axis)"}"></i>${esc(m)}</span>`;
+}
+function prazoPill(p) {
+  const s = p["Situação prazo"];
+  if (!s) return "–";
+  let det = "";
+  if (SIT_ABERTAS.includes(s) && p.limite != null) {
+    const h = p.limite;
+    det = h >= 0 ? ` · vence em ${fmtHoras(h)}` : ` · há ${fmtHoras(-h)}`;
+  }
+  const curto = { "Faturado no prazo": "No prazo", "Faturado fora do prazo": "Fora do prazo", "Sem data de faturamento": "Sem data" }[s] || s;
+  return `<span class="pill" title="${esc(s)} · prazo de ${p["Prazo (h)"] ?? "–"}h do cadastro ao faturamento"><i style="background:${SIT_COR[s]}"></i>${esc(curto)}${det}</span>`;
+}
+
+// mudança entre a base anterior e a atual (classes em ordem de leitura)
+const MUD = [
+  ["Entrou", "var(--axis)", "pedidos novos na base"],
+  ["Avançou", "var(--good)", "passaram para uma etapa seguinte"],
+  ["Expedido", "var(--good)", "saíram da operação"],
+  ["Andou na etapa", "var(--axis)", "tiveram movimento na mesma etapa"],
+  ["Sem movimento", "var(--axis)", "nada mudou, ainda no prazo"],
+  ["Travado", "var(--critical)", "sem movimento e atrasados"],
+  ["Voltou de etapa", "var(--warning)", "regrediram de etapa no WMS"],
+  ["Cancelado", "var(--axis)", "cancelados no período"],
+  ["Concluído", "var(--axis)", "já expedidos ou cancelados antes"],
+  ["Saiu da janela", "var(--axis)", "cadastrados antes do início da base nova"],
+  ["Não encontrado", "var(--warning)", "estavam na anterior e sumiram"],
+];
+const MUD_COR = Object.fromEntries(MUD.map(([k, c]) => [k, c]));
+
 // {cols, rows} -> array de objetos
 const objs = (t) => (t ? t.rows.map((r) => Object.fromEntries(t.cols.map((c, i) => [c, r[i]]))) : []);
 const filtra = (arr) => arr.filter((r) =>
@@ -76,12 +117,17 @@ function prepara(dash) {
     hora: objs(dash.hora),
     transp: objs(dash.transportadoras),
     pedidos: objs(dash.pedidos_abertos),
+    sla: objs(dash.sla),
+    mudResumo: dash.comparativo ? objs(dash.comparativo.resumo) : [],
+    mudMatriz: dash.comparativo ? objs(dash.comparativo.matriz) : [],
+    transf: dash.transferencias ? objs(dash.transferencias) : [],
   };
   const ref = dtBR(dash.meta.data_extracao).getTime();
-  for (const p of T.pedidos) {
+  for (const p of [...T.pedidos, ...T.transf]) {
     p.idade = (ref - dtBR(p["Cadastrada em"]).getTime()) / 3600e3;
-    const ult = ["Faturado em", "Conferido em", "Separado em", "Onda Gerada em", "Cadastrada em"].find((c) => p[c]);
+    const ult = ["Expedido em", "Faturado em", "Conferido em", "Separado em", "Onda Gerada em", "Cadastrada em"].find((c) => p[c]);
     p.parado = (ref - dtBR(p[ult]).getTime()) / 3600e3;
+    p.limite = p["Limite prazo"] ? (dtBR(p["Limite prazo"]).getTime() - ref) / 3600e3 : null;
   }
   const p = partesBR(dtBR(dash.meta.data_extracao));
   T.hoje = `${p.a}-${pad(p.m + 1)}-${pad(p.d)}`;
@@ -277,13 +323,13 @@ function barrasH(cont, { cats, series, total = true, unidade = "pedidos" }) {
 }
 
 // linhas com crosshair
-function linhas(cont, { xs, rotX, series, formatoY = fmt, nomeX = (x) => x }) {
+function linhas(cont, { xs, rotX, series, formatoY = fmt, nomeX = (x) => x, maxY = null }) {
   cont.innerHTML = "";
   if (!xs.length) { cont.innerHTML = `<div class="vazio">Sem dados para este filtro</div>`; return; }
   if (series.length > 1) cont.insertAdjacentHTML("beforeend", legenda(series.map((s) => ({ nome: s.nome, cor: s.cor })), true));
   const W = Math.max(cont.clientWidth, 280), H = W < 480 ? 210 : 240, pE = W < 480 ? 40 : 48, pD = W < 480 ? 44 : 56, pT = 10, pB = 26;
   const vals = series.flatMap((s) => s.valores.filter((v) => v != null));
-  const ticks = ticksLimpos(Math.max(...vals, 1));
+  const ticks = maxY ? [0, maxY / 4, maxY / 2, (3 * maxY) / 4, maxY] : ticksLimpos(Math.max(...vals, 1));
   const max = ticks[ticks.length - 1];
   const sx = (i) => pE + (xs.length === 1 ? (W - pE - pD) / 2 : (i / (xs.length - 1)) * (W - pE - pD));
   const sy = (v) => pT + (1 - v / max) * (H - pT - pB);
@@ -291,7 +337,7 @@ function linhas(cont, { xs, rotX, series, formatoY = fmt, nomeX = (x) => x }) {
   const g = el("g", { class: "grid" }, svg), ex = el("g", { class: "eixo" }, svg);
   ticks.forEach((t) => {
     el("line", { x1: pE, x2: W - pD, y1: sy(t), y2: sy(t) }, g);
-    el("text", { x: pE - 8, y: sy(t) + 4, "text-anchor": "end" }, ex).textContent = fmtTick(t);
+    el("text", { x: pE - 8, y: sy(t) + 4, "text-anchor": "end" }, ex).textContent = maxY ? formatoY(t) : fmtTick(t);
   });
   const passo = Math.ceil(xs.length / Math.floor((W - pE - pD) / 56));
   xs.forEach((x, i) => {
@@ -340,11 +386,11 @@ function linhas(cont, { xs, rotX, series, formatoY = fmt, nomeX = (x) => x }) {
 function kpi({ rotulo, valor, det = "", hero = false, delta = null }) {
   let d = "";
   if (delta) {
-    const { v, bomSeSobe, rot } = delta;
+    const { v, bomSeSobe, rot, fmtV = (x) => nf.format(x) } = delta;
     if (v != null && isFinite(v)) {
-      const cls = v === 0 || bomSeSobe == null ? "neutro" : (v > 0) === bomSeSobe ? "bom" : "ruim";
+      const cls = Math.abs(v) < 1e-9 || bomSeSobe == null ? "neutro" : (v > 0) === bomSeSobe ? "bom" : "ruim";
       const seta = v > 0 ? "▲" : v < 0 ? "▼" : "■";
-      d = `<span class="delta ${cls}">${seta} ${v > 0 ? "+" : ""}${nf.format(v)}</span> ${rot}`;
+      d = `<span class="delta ${cls}">${seta} ${v > 0 ? "+" : ""}${fmtV(v)}</span> ${rot}`;
     }
   }
   return `<div class="kpi ${hero ? "hero" : ""}"><div class="rotulo">${rotulo}</div><div class="valor">${valor}</div><div class="det">${d || det}</div></div>`;
@@ -378,20 +424,25 @@ function renderVisao() {
   const rotAnt = ant ? `vs. base de ${fmtDataHora(ant.quando)}` : "";
   const lt = leadSel().find((l) => l.etapa.startsWith("Total"));
   const rotHora = `vs. ontem até ${T.horaRef}h`;
+  const abertos = filtra(T.pedidos).filter((p) => SIT_ABERTAS.includes(p["Situação prazo"]));
+  const atrasados = abertos.filter((p) => p["Situação prazo"] === "Atrasado").length;
+  const emRisco = abertos.filter((p) => p["Situação prazo"] === "Em risco").length;
+  const sla7 = pctPrazo(0, 7), slaAnt = pctPrazo(7, 7);
 
   $("#kpis").innerHTML = [
     kpi({ rotulo: "Em operação (etapas 1–4)", valor: fmt(backlog), hero: true, det: "pedidos ainda não faturados",
       delta: ant ? { v: backlog - ant.op, bomSeSobe: false, rot: rotAnt } : null }),
+    kpi({ rotulo: "Faturado no prazo · 7 dias", valor: fmtPct(sla7.pct),
+      det: sla7.n ? `${fmt(sla7.ok)} de ${fmt(sla7.n)} faturados${sla7.completa ? "" : ` (desde ${fmtDiaCurto(sla7.desde)})`}` : "base ainda curta para medir o prazo",
+      delta: sla7.n && slaAnt.n && slaAnt.completa ? { v: (sla7.pct - slaAnt.pct) * 100, bomSeSobe: true, rot: "vs. 7 dias anteriores",
+        fmtV: (x) => `${nf1.format(x)} p.p.` } : null }),
+    kpi({ rotulo: "Atrasados agora", valor: fmt(atrasados), det: `${fmt(emRisco)} em risco · ${fmt(abertos.length)} não faturados` }),
     kpi({ rotulo: "Faturado aguardando coleta", valor: fmt(coleta), det: "etapa 5",
       delta: ant ? { v: coleta - ant.col, bomSeSobe: false, rot: rotAnt } : null }),
-    kpi({ rotulo: "Cadastrados hoje", valor: fmt(totDia("Cadastrados", T.hoje)),
-      delta: { v: ateHora("Cadastrados", T.hoje) - ateHora("Cadastrados", T.ontem), bomSeSobe: null, rot: rotHora } }),
     kpi({ rotulo: "Faturados hoje", valor: fmt(totDia("Faturados", T.hoje)),
       delta: { v: ateHora("Faturados", T.hoje) - ateHora("Faturados", T.ontem), bomSeSobe: true, rot: rotHora } }),
     kpi({ rotulo: "Expedidos hoje", valor: fmt(totDia("Expedidos", T.hoje)),
       delta: { v: ateHora("Expedidos", T.hoje) - ateHora("Expedidos", T.ontem), bomSeSobe: true, rot: rotHora } }),
-    kpi({ rotulo: "Lead time cadastro → expedição", valor: lt && lt.mediana != null ? fmtHoras(lt.mediana) : "–",
-      det: lt && lt.p90 != null ? `mediana · 90% em até ${fmtHoras(lt.p90)}` : "" }),
   ].join("");
 
   // etapas por canal
@@ -402,17 +453,17 @@ function renderVisao() {
       valores: st.map((s) => soma(status.filter((r) => r.Canal === c && r.status === s), "pedidos")) })),
   });
 
-  // aging
-  const faixas = S.dash.regras.faixas_aging_horas;
-  const rotF = faixasRotulos(faixas);
-  const cores = ["var(--a1)", "var(--a2)", "var(--a3)", "var(--a4)"];
-  const peds = filtra(T.pedidos);
-  if (!S.dash.pedidos_abertos) $("#g-aging").innerHTML = `<div class="vazio">Lista de pedidos não publicada (configuração de privacidade).</div>`;
-  else barrasH($("#g-aging"), {
-    cats: st,
-    series: rotF.map((nome, k) => ({ nome, cor: cores[k],
-      valores: st.map((s) => peds.filter((p) => p["Status Cockpit"] === s && faixaDe(p.idade, faixas) === k).length) })),
+  // prazo por etapa (etapas 1–4)
+  const pz = S.dash.regras.prazos_faturamento_horas || {};
+  $("#g-prazo-sub").textContent = `Pedidos ainda não faturados · prazo ${Object.entries(pz).map(([c, h]) => `${NOME_CANAL[c] || c} ${h}h`).join(" · ")}`;
+  if (!S.dash.pedidos_abertos) $("#g-prazo").innerHTML = `<div class="vazio">Lista de pedidos não publicada (configuração de privacidade).</div>`;
+  else barrasH($("#g-prazo"), {
+    cats: st.slice(0, 4),
+    series: SIT_ABERTAS.map((sit) => ({ nome: sit, cor: SIT_COR[sit],
+      valores: st.slice(0, 4).map((s) => abertos.filter((p) => p["Status Cockpit"] === s && p["Situação prazo"] === sit).length) })),
   });
+  renderSla();
+  renderMudou();
 
   // fluxo diário
   const ser = filtra(T.series);
@@ -439,6 +490,70 @@ function renderVisao() {
   const chave = leadChave();
   $("#lt-sub").textContent = `Pedidos expedidos nos últimos ${S.dash.regras.dias_leadtime} dias · ${chave === "TODOS" ? "todos os canais" : chave}`;
 }
+
+// % faturado no prazo numa janela de dias contada a partir de hoje (desloc = dias para trás)
+function pctPrazo(desloc, dias) {
+  const fim = new Date(Date.UTC(...T.hoje.split("-").map((x, i) => +x - (i === 1 ? 1 : 0))) - desloc * 86400e3);
+  const ini = new Date(fim.getTime() - (dias - 1) * 86400e3);
+  const iso = (d) => d.toISOString().slice(0, 10);
+  const r = filtra(T.sla).filter((x) => x.data >= iso(ini) && x.data <= iso(fim));
+  const n = soma(r, "faturados"), ok = soma(r, "no_prazo");
+  const desde = S.dash.meta.sla_inicio;
+  return { n, ok, pct: n ? ok / n : null, completa: !desde || iso(ini) >= desde, desde };
+}
+function renderSla() {
+  const sla = filtra(T.sla);
+  const dias = [...new Set(sla.map((r) => r.data))].sort();
+  const canais = S.dash.regras.ordem_canais.filter((c) => S.filtros.canal === "TODOS" || c === S.filtros.canal);
+  const serie = (c) => dias.map((d) => {
+    const r = sla.filter((x) => x.Canal === c && x.data === d);
+    const n = soma(r, "faturados");
+    return n ? (soma(r, "no_prazo") / n) * 100 : null;
+  });
+  linhas($("#g-sla"), {
+    xs: dias, rotX: fmtDiaCurto, nomeX: (d) => `Faturados em ${fmtDiaLongo(d)}${d === T.hoje ? ` (até ${T.horaRef}h)` : ""}`,
+    formatoY: (v) => `${nf1.format(v)}%`, maxY: 100,
+    series: canais.map((c) => ({ nome: NOME_CANAL[c] || c, cor: CORES_CANAL[c], valores: serie(c) })),
+  });
+  const pz = S.dash.regras.prazos_faturamento_horas || {};
+  $("#g-sla-sub").textContent = `% dos pedidos faturados dentro do prazo · últimos ${dias.length} dias · ${canais.map((c) => `${NOME_CANAL[c]} ${pz[c]}h`).join(" · ")}`;
+}
+
+function renderMudou() {
+  const c = S.dash.comparativo;
+  $("#c-mudou").hidden = !c;
+  if (!c) return;
+  $("#mudou-sub").textContent = `Comparado com a base extraída em ${fmtDataHora(c.base_anterior)} · ${fmtHoras(c.horas)} antes desta`;
+  const res = filtra(T.mudResumo);
+  const abertos = filtra(T.pedidos);
+  const tem = new Set(abertos.map((p) => p["Mudança"]));
+  $("#mudou-chips").innerHTML = MUD.map(([k, cor, desc]) => {
+    const n = soma(res.filter((r) => r["Mudança"] === k), "pedidos");
+    if (!n) return "";
+    const nAb = abertos.filter((p) => p["Mudança"] === k).length;
+    const extra = tem.has(k) && nAb !== n ? `<small>${fmt(nAb)} ainda em aberto</small>` : "";
+    const corpo = `<span class="r"><i style="background:${cor}"></i>${k}</span><b>${fmt(n)}</b><small>${desc}</small>${extra}`;
+    return tem.has(k)
+      ? `<button class="mud" data-mud="${k}" title="Ver estes pedidos em aberto">${corpo}</button>`
+      : `<div class="mud">${corpo}</div>`;
+  }).join("");
+  // transições de etapa (antes × agora)
+  const st = Object.keys(S.dash.regras.status_cockpit);
+  const mat = filtra(T.mudMatriz);
+  const de = st.filter((x) => mat.some((r) => r["Status anterior"] === x));
+  const para = st.filter((x) => mat.some((r) => r.status === x));
+  const n = (a, b) => soma(mat.filter((r) => r["Status anterior"] === a && r.status === b), "pedidos");
+  const curto = (x) => ROT_CURTO[x] || x;
+  $("#t-transicoes").innerHTML = `<div class="tabela-wrap"><table class="t"><thead><tr><th>Antes ↓ · Agora →</th>${para.map((b) => `<th class="num" title="${esc(b)}">${esc(curto(b))}</th>`).join("")}</tr></thead>
+    <tbody>${de.map((a) => `<tr><th title="${esc(a)}">${esc(curto(a))}</th>${para.map((b) => { const v = n(a, b);
+      return `<td class="num ${a === b ? "diag" : ""} ${v ? "" : "zero"}">${v ? fmt(v) : "–"}</td>`; }).join("")}</tr>`).join("")}</tbody></table></div>`;
+}
+$("#mudou-chips").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-mud]"); if (!b) return;
+  Object.assign(S.ped, { busca: "", status: "TODOS", prazo: "TODOS", mud: b.dataset.mud, pag: 0 });
+  $("#ped-busca").value = "";
+  $('.abas button[data-aba="pedidos"]').click();
+});
 
 function leadChave() {
   if (S.filtros.deposito !== "TODOS") return S.filtros.deposito;
@@ -615,14 +730,15 @@ const COLS_PED = [
   ["Pedido de Venda", "Pedido"], ["Nota Fiscal", "NF"], ["Canal", "Canal"], ["Depósito", "Dep."],
   ["Status WMS", "Status WMS"], ["Status Cockpit", "Etapa"], ["Transportadora", "Transportadora"],
   ["Onda", "Onda"], ["Carga", "Carga"], ["Qtde Volume", "Vol."], ["Cadastrada em", "Cadastro"],
-  ["idade", "Idade"], ["parado", "Sem movimento"],
+  ["limite", "Prazo"], ["idade", "Idade"], ["parado", "Sem movimento"],
 ];
 function pedidosFiltrados() {
   const f = S.ped, fx = S.dash.regras.faixas_aging_horas;
   const q = f.busca.trim().toUpperCase();
   let l = filtra(T.pedidos).filter((p) =>
     (f.status === "TODOS" || p["Status Cockpit"] === f.status) &&
-    (f.aging === "TODOS" || faixaDe(p.idade, fx) === +f.aging) &&
+    (f.prazo === "TODOS" || p["Situação prazo"] === f.prazo) &&
+    (f.mud === "TODOS" || p["Mudança"] === f.mud) &&
     (!q || [p["Pedido de Venda"], p["Nota Fiscal"], p.Onda, p.Carga, p.Transportadora, p["Status WMS"]].some((v) => String(v ?? "").toUpperCase().includes(q))));
   const k = f.ord;
   l.sort((a, b) => (a[k] > b[k] ? 1 : a[k] < b[k] ? -1 : 0) * f.dir);
@@ -632,44 +748,198 @@ function renderPedidos() {
   if (!S.dash.pedidos_abertos) { $("#t-pedidos").innerHTML = `<div class="vazio">Lista de pedidos desativada na configuração de privacidade.</div>`; return; }
   const st = S.dash.regras.status_no_acompanhamento, fx = S.dash.regras.faixas_aging_horas;
   $("#ped-status").innerHTML = `<option value="TODOS">Todas as etapas</option>` + st.map((s) => `<option ${s === S.ped.status ? "selected" : ""}>${s}</option>`).join("");
-  $("#ped-aging").innerHTML = `<option value="TODOS">Qualquer idade</option>` + faixasRotulos(fx).map((r, i) => `<option value="${i}" ${String(i) === S.ped.aging ? "selected" : ""}>${r}</option>`).join("");
+  const sits = ["Atrasado", "Em risco", "No prazo", "Faturado no prazo", "Faturado fora do prazo"];
+  $("#ped-prazo").innerHTML = `<option value="TODOS">Qualquer prazo</option>` + sits.map((r) => `<option ${r === S.ped.prazo ? "selected" : ""}>${r}</option>`).join("");
+  const comMud = !!S.dash.comparativo;
+  $("#ped-mud").hidden = !comMud;
+  if (!comMud) S.ped.mud = "TODOS";
+  const mudAb = MUD.map(([k]) => k).filter((k) => T.pedidos.some((p) => p["Mudança"] === k));
+  $("#ped-mud").innerHTML = `<option value="TODOS">Qualquer mudança</option>` + mudAb.map((k) => `<option ${k === S.ped.mud ? "selected" : ""}>${k}</option>`).join("");
+  const colsPed = comMud ? [...COLS_PED.slice(0, 12), ["Mudança", "Desde a anterior"], ...COLS_PED.slice(12)] : COLS_PED;
   const l = pedidosFiltrados(), porPag = 100, pags = Math.max(1, Math.ceil(l.length / porPag));
   S.ped.pag = Math.min(S.ped.pag, pags - 1);
   const pg = l.slice(S.ped.pag * porPag, (S.ped.pag + 1) * porPag);
   $("#ped-sub").textContent = `${fmt(l.length)} pedidos · idade calculada até a extração (${fmtDataHora(S.dash.meta.data_extracao)})`;
   const cel = (p, k) => {
     const v = p[k];
-    if (k === "idade" || k === "parado") return `<td class="num">${k === "idade" ? statusEspera(v) : fmtHoras(v)}</td>`;
+    if (k === "limite") return `<td>${prazoPill(p)}</td>`;
+    if (k === "Mudança") return `<td>${mudPill(p)}</td>`;
+    if (k === "idade" || k === "parado") return `<td class="num">${fmtHoras(v)}</td>`;
     if (k === "Cadastrada em") return `<td>${fmtDataHora(v)}</td>`;
     if (k === "Canal") return `<td><span class="pill"><i style="background:${CORES_CANAL[v]}"></i>${NOME_CANAL[v] || v}</span></td>`;
     if (k === "Qtde Volume") return `<td class="num">${fmt(v)}</td>`;
     if (k === "Transportadora" || k === "Status Cockpit") return `<td class="corta" title="${esc(v ?? "")}">${esc(v ?? "")}</td>`;
     return `<td>${esc(v ?? "")}</td>`;
   };
+  S.ped.pagina = pg;
   const paginacao = `<div class="pag"><span>Página ${S.ped.pag + 1} de ${pags}</span><div><button class="btn" data-p="-1" ${S.ped.pag === 0 ? "disabled" : ""}>Anterior</button><button class="btn" data-p="1" ${S.ped.pag >= pags - 1 ? "disabled" : ""}>Próxima</button></div></div>`;
   if (CELULAR.matches) {
-    $("#t-pedidos").innerHTML = `<div class="ped-cards">${pg.map((p) => `<div class="ped-card">
-        <div class="l1"><b>${esc(p["Pedido de Venda"])}</b>${statusEspera(p.idade)}</div>
-        <div class="l2"><span>${esc(p["Status Cockpit"])}</span><span>NF ${esc(p["Nota Fiscal"] ?? "–")}</span></div>
+    $("#t-pedidos").innerHTML = `<div class="ped-cards">${pg.map((p, i) => `<div class="ped-card" role="button" tabindex="0" data-i="${i}">
+        <div class="l1"><b>${esc(p["Pedido de Venda"])}</b>${prazoPill(p)}</div>
+        <div class="l2"><span>${esc(p["Status Cockpit"])}</span><span>${p["Mudança"] ? mudPill(p) : `NF ${esc(p["Nota Fiscal"] ?? "–")}`}</span></div>
         <div class="l3"><span><span class="pill"><i style="background:${CORES_CANAL[p.Canal]}"></i>${NOME_CANAL[p.Canal] || p.Canal} · ${esc(p["Depósito"])}</span> · ${esc(p.Transportadora ?? "sem transportadora")}</span><span>parado ${fmtHoras(p.parado)}</span></div>
       </div>`).join("") || `<div class="vazio">Nenhum pedido encontrado</div>`}</div>${paginacao}`;
     return;
   }
-  $("#t-pedidos").innerHTML = `<div class="tabela-wrap" style="max-height:620px"><table class="t"><thead><tr>${COLS_PED.map(([k, r]) =>
+  $("#t-pedidos").innerHTML = `<div class="tabela-wrap" style="max-height:620px"><table class="t"><thead><tr>${colsPed.map(([k, r]) =>
     `<th data-ord="${k}" class="${["Qtde Volume", "idade", "parado"].includes(k) ? "num" : ""}">${r}${S.ped.ord === k ? (S.ped.dir > 0 ? " ▲" : " ▼") : ""}</th>`).join("")}</tr></thead>
-    <tbody>${pg.map((p) => `<tr>${COLS_PED.map(([k]) => cel(p, k)).join("")}</tr>`).join("") || `<tr><td colspan="${COLS_PED.length}" class="vazio">Nenhum pedido encontrado</td></tr>`}</tbody></table></div>
+    <tbody>${pg.map((p, i) => `<tr class="clicavel" tabindex="0" data-i="${i}" aria-label="Ver detalhe do pedido ${esc(p["Pedido de Venda"])}">${colsPed.map(([k]) => cel(p, k)).join("")}</tr>`).join("") || `<tr><td colspan="${colsPed.length}" class="vazio">Nenhum pedido encontrado</td></tr>`}</tbody></table></div>
     <div class="pag"><span>Página ${S.ped.pag + 1} de ${pags}</span><div><button class="btn" data-p="-1" ${S.ped.pag === 0 ? "disabled" : ""}>Anterior</button><button class="btn" data-p="1" ${S.ped.pag >= pags - 1 ? "disabled" : ""}>Próxima</button></div></div>`;
 }
 $("#t-pedidos").addEventListener("click", (e) => {
   const th = e.target.closest("th[data-ord]");
   if (th) { const k = th.dataset.ord; S.ped.dir = S.ped.ord === k ? -S.ped.dir : (["idade", "parado", "Qtde Volume"].includes(k) ? -1 : 1); S.ped.ord = k; renderPedidos(); }
   const b = e.target.closest("button[data-p]");
-  if (b) { S.ped.pag += +b.dataset.p; renderPedidos(); }
+  if (b) { S.ped.pag += +b.dataset.p; renderPedidos(); return; }
+  const lin = e.target.closest("[data-i]");
+  if (lin && S.ped.pagina) abrePedido(S.ped.pagina[+lin.dataset.i]);
 });
+$("#t-pedidos").addEventListener("keydown", (e) => {
+  const lin = e.target.closest("[data-i]");
+  if (lin && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); abrePedido(S.ped.pagina[+lin.dataset.i]); }
+});
+
+// ============================================================ TRANSFERÊNCIAS (O PROPRIO)
+const TF = { busca: "", sit: "ABERTAS", ord: "idade", dir: -1, pagina: [] };
+const filtraTf = (arr) => arr.filter((r) =>
+  (S.filtros.centro === "TODOS" || r.Centro === S.filtros.centro) &&
+  (S.filtros.deposito === "TODOS" || r["Depósito"] === S.filtros.deposito));
+function renderTransf() {
+  if (!S.dash.transferencias) { $("#t-tf").innerHTML = `<div class="vazio">Transferências não publicadas nesta base. Reprocesse com o pipeline atual.</div>`; $("#tf-kpis").innerHTML = ""; return; }
+  const st = S.dash.regras.status_no_acompanhamento;
+  const todas = filtraTf(T.transf);
+  const abertas = todas.filter((t) => st.includes(t["Status Cockpit"]));
+  const exp = todas.filter((t) => t["Status Cockpit"] === "6. Expedido");
+  const expHoje = exp.filter((t) => t["Expedido em"] && t["Expedido em"].slice(0, 10) === T.hoje).length;
+  const op = abertas.filter((t) => st.slice(0, 4).includes(t["Status Cockpit"]));
+  const velha = op.reduce((m, t) => Math.max(m, t.idade), 0);
+  $("#tf-kpis").innerHTML = [
+    kpi({ rotulo: "Transferências em aberto", valor: fmt(abertas.length), hero: true, det: `${fmt(op.length)} ainda não faturadas · ${fmt(abertas.length - op.length)} faturadas aguardando coleta` }),
+    kpi({ rotulo: "Expedidas hoje", valor: fmt(expHoje), det: `${fmt(exp.length)} expedidas na base` }),
+    kpi({ rotulo: "Mais antiga não faturada", valor: op.length ? fmtHoras(velha) : "–", det: "desde o cadastro" }),
+    kpi({ rotulo: "Total na base", valor: fmt(todas.length), det: (() => { const r = todas.filter((t) => t.Tipo === "Retirada pelo cliente").length;
+      return r ? `${fmt(todas.length - r)} transferências · ${fmt(r)} retiradas pelo cliente` : "transportadora O PROPRIO"; })() }),
+  ].join("");
+  barrasH($("#g-tf-etapas"), { cats: st, series: [{ nome: "Transferências", cor: "var(--brand)", valores: st.map((s) => abertas.filter((t) => t["Status Cockpit"] === s).length) }] });
+  const origens = [...new Set(todas.map((t) => `${t.Centro} / ${t["Depósito"]}`))].sort();
+  barrasH($("#g-tf-origem"), {
+    cats: origens,
+    series: [
+      { nome: "Em aberto", cor: "var(--brand)", valores: origens.map((o) => abertas.filter((t) => `${t.Centro} / ${t["Depósito"]}` === o).length) },
+      { nome: "Expedidas", cor: "var(--good)", valores: origens.map((o) => exp.filter((t) => `${t.Centro} / ${t["Depósito"]}` === o).length) },
+    ],
+  });
+  renderTfLista(todas, abertas, exp);
+}
+function renderTfLista(todas, abertas, exp) {
+  const q = TF.busca.trim().toUpperCase();
+  let l = (TF.sit === "ABERTAS" ? abertas : TF.sit === "EXPEDIDAS" ? exp : todas).filter((t) => !q ||
+    [t["Pedido de Venda"], t["Nota Fiscal"], t["Destinatário"], t.Onda, t.Carga, t["Status WMS"]].some((v) => String(v ?? "").toUpperCase().includes(q)));
+  l = [...l].sort((a, b) => (a[TF.ord] > b[TF.ord] ? 1 : a[TF.ord] < b[TF.ord] ? -1 : 0) * TF.dir);
+  TF.pagina = l.slice(0, 300);
+  $("#tf-sub").textContent = `${fmt(l.length)} transferências${l.length > 300 ? " · mostrando as 300 primeiras" : ""} · toque para ver a linha do tempo`;
+  if (CELULAR.matches) {
+    $("#t-tf").innerHTML = `<div class="ped-cards">${TF.pagina.map((t, i) => `<div class="ped-card" role="button" tabindex="0" data-i="${i}">
+      <div class="l1"><b>${esc(t["Pedido de Venda"])}</b><span>${fmtHoras(t.idade)}</span></div>
+      <div class="l2"><span>${esc(t["Status Cockpit"])}</span><span>${esc(t.Centro)} / ${esc(t["Depósito"])}</span></div>
+      <div class="l3"><span>${t.Tipo === "Retirada pelo cliente" ? "Retirada pelo cliente" : esc(t["Destinatário"] ?? "sem destinatário")}</span><span>parado ${fmtHoras(t.parado)}</span></div></div>`).join("") || `<div class="vazio">Nenhuma transferência encontrada</div>`}</div>`;
+    return;
+  }
+  const cols = [["Pedido de Venda", "Pedido"], ["Tipo", "Tipo"], ["Centro", "Centro"], ["Depósito", "Dep."], ["Destinatário", "Destinatário"],
+    ["Status Cockpit", "Etapa"], ["Status WMS", "Status WMS"], ["Onda", "Onda"], ["Qtde Volume", "Vol."], ["Cadastrada em", "Cadastro"],
+    ["Expedido em", "Expedido"], ["idade", "Idade"], ["parado", "Sem movimento"]];
+  const num = ["Qtde Volume", "idade", "parado"];
+  const cel = (t, k) => {
+    const v = t[k];
+    if (k === "idade") return `<td class="num">${t["Expedido em"] ? "–" : fmtHoras(v)}</td>`;
+    if (k === "parado") return `<td class="num">${t["Expedido em"] ? "–" : fmtHoras(v)}</td>`;
+    if (k === "Cadastrada em" || k === "Expedido em") return `<td>${v ? fmtDataHora(v) : "–"}</td>`;
+    if (k === "Qtde Volume") return `<td class="num">${fmt(v)}</td>`;
+    if (k === "Destinatário" && v == null) return `<td class="vazio-cel">${t.Tipo === "Retirada pelo cliente" ? "cliente (não publicado)" : "não informado"}</td>`;
+    if (k === "Destinatário" || k === "Status Cockpit") return `<td class="corta" title="${esc(v ?? "")}">${esc(v ?? "")}</td>`;
+    return `<td>${esc(v ?? "")}</td>`;
+  };
+  $("#t-tf").innerHTML = `<div class="tabela-wrap" style="max-height:560px"><table class="t"><thead><tr>${cols.map(([k, r]) =>
+    `<th data-ord="${k}" class="${num.includes(k) ? "num" : ""}">${r}${TF.ord === k ? (TF.dir > 0 ? " ▲" : " ▼") : ""}</th>`).join("")}</tr></thead>
+    <tbody>${TF.pagina.map((t, i) => `<tr class="clicavel" tabindex="0" data-i="${i}" aria-label="Ver detalhe da transferência ${esc(t["Pedido de Venda"])}">${cols.map(([k]) => cel(t, k)).join("")}</tr>`).join("")
+      || `<tr><td colspan="${cols.length}" class="vazio">Nenhuma transferência encontrada</td></tr>`}</tbody></table></div>`;
+}
+$("#t-tf").addEventListener("click", (e) => {
+  const th = e.target.closest("th[data-ord]");
+  if (th) { const k = th.dataset.ord; TF.dir = TF.ord === k ? -TF.dir : (["idade", "parado", "Qtde Volume"].includes(k) ? -1 : 1); TF.ord = k; renderTransf(); return; }
+  const lin = e.target.closest("[data-i]");
+  if (lin) abrePedido(TF.pagina[+lin.dataset.i]);
+});
+$("#t-tf").addEventListener("keydown", (e) => {
+  const lin = e.target.closest("[data-i]");
+  if (lin && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); abrePedido(TF.pagina[+lin.dataset.i]); }
+});
+let tTf;
+$("#tf-busca").oninput = (e) => { clearTimeout(tTf); tTf = setTimeout(() => { TF.busca = e.target.value; renderTransf(); }, 180); };
+$("#tf-sit").onchange = (e) => { TF.sit = e.target.value; renderTransf(); };
+
+// ============================================================ PEDIDO EM DETALHE
+const PASSOS_PED = [
+  ["Cadastrado", "Cadastrada em"], ["Onda gerada", "Onda Gerada em"], ["Separado", "Separado em"],
+  ["Conferido", "Conferido em"], ["Faturado", "Faturado em"], ["Expedido", "Expedido em"],
+];
+const ETAPA_LT = ["Cadastro → Onda", "Onda → Separado", "Separado → Conferido", "Conferido → Faturado", "Faturado → Expedido"];
+function abrePedido(p) {
+  if (!p) return;
+  const ref = dtBR(S.dash.meta.data_extracao).getTime();
+  const h = (a, b) => (b - a) / 3600e3;
+  const datas = PASSOS_PED.map(([, c]) => (p[c] ? dtBR(p[c]).getTime() : null));
+  const ultimo = datas.reduce((u, d, i) => (d != null ? i : u), -1);
+  const lt = (S.dash.leadtime || []).filter((l) => l.chave === p.Canal);
+  const med = (etapa) => lt.find((l) => l.etapa === etapa);
+  let anterior = null;
+  const itens = PASSOS_PED.map(([nome], i) => {
+    const d = datas[i];
+    if (d != null) {
+      const dur = anterior != null ? `<div class="det">${fmtHoras(h(anterior, d))} depois da etapa anterior</div>` : "";
+      anterior = d;
+      return `<li class="feito"><span class="pt"></span><span class="nome">${nome}</span><span class="quando">${fmtDataHora(p[PASSOS_PED[i][1]])}</span>${dur}</li>`;
+    }
+    if (i < ultimo) return `<li class="falta"><span class="pt"></span><span class="nome">${nome}</span><span class="quando">sem registro no WMS</span></li>`;
+    if (i === ultimo + 1 && ultimo >= 0 && !String(p["Status Cockpit"]).startsWith("7")) {
+      const m = med(ETAPA_LT[ultimo]);
+      const parado = h(datas[ultimo], ref);
+      let cmp = "";
+      if (m && m.mediana != null) {
+        const acima = m.p90 != null && parado > m.p90;
+        cmp = ` · o normal no ${NOME_CANAL[p.Canal] || p.Canal} é <b>${fmtHoras(m.mediana)}</b>${acima ? ` <span class="alerta">(acima de 90% dos pedidos: ${fmtHoras(m.p90)})</span>` : parado > m.mediana ? " (acima da mediana)" : ""}`;
+      }
+      return `<li class="aqui"><span class="pt"></span><span class="nome">${nome}</span><span class="quando">aguardando</span>
+        <div class="det">Parado aqui há <b>${fmtHoras(parado)}</b>${cmp}</div></li>`;
+    }
+    return `<li class="pendente"><span class="pt"></span><span class="nome">${nome}</span><span class="quando"></span></li>`;
+  }).join("");
+
+  let prazo = "";
+  if (p["Situação prazo"]) {
+    const lim = p["Limite prazo"] ? ` · limite ${fmtDataHora(p["Limite prazo"])}` : "";
+    prazo = `${prazoPill(p)}<span class="pill">Prazo ${p["Prazo (h)"]}h${lim}</span>`;
+  }
+  const mud = p["Mudança"] ? mudPill(p) : "";
+  const campos = [
+    [p.Canal ? "Canal" : "Origem", `${p.Canal ? `${NOME_CANAL[p.Canal] || p.Canal} · ` : "Transferência · "}${p.Centro} / ${p["Depósito"]}`], ["Status no WMS", p["Status WMS"]],
+    ["Transportadora", p.Transportadora], ["Destinatário", p["Destinatário"]], ["Onda", p.Onda], ["Carga", p.Carga],
+    ["Volumes", p["Qtde Volume"]], ["Unidades · SKUs", p["Qtde Uni"] != null ? `${fmt(p["Qtde Uni"])} · ${fmt(p["Qtde SKU"])}` : null],
+    ["Antes (base anterior)", p["Status anterior"]],
+  ].filter(([, v]) => v != null && v !== "");
+  $("#dp-titulo").textContent = `Pedido ${p["Pedido de Venda"]}`;
+  $("#dp-sub").textContent = `${p.Canal ? "" : "Transferência · "}${p["Status Cockpit"]}${p["Nota Fiscal"] && p["Nota Fiscal"] !== p["Pedido de Venda"] ? ` · NF ${p["Nota Fiscal"]}` : ""}${p["Expedido em"] ? "" : ` · idade ${fmtHoras(p.idade)}`}`;
+  $("#dp-corpo").innerHTML = `<div class="dp-estado">${prazo}${mud}</div>
+    <ol class="tl">${itens}</ol>
+    <dl class="dp-dados">${campos.map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join("")}</dl>`;
+  $("#dlg-pedido").showModal();
+}
+$("#dlg-pedido").addEventListener("click", (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); });
 let tBusca;
 $("#ped-busca").oninput = (e) => { clearTimeout(tBusca); tBusca = setTimeout(() => { S.ped.busca = e.target.value; S.ped.pag = 0; renderPedidos(); }, 180); };
 $("#ped-status").onchange = (e) => { S.ped.status = e.target.value; S.ped.pag = 0; renderPedidos(); };
-$("#ped-aging").onchange = (e) => { S.ped.aging = e.target.value; S.ped.pag = 0; renderPedidos(); };
+$("#ped-prazo").onchange = (e) => { S.ped.prazo = e.target.value; S.ped.pag = 0; renderPedidos(); };
+$("#ped-mud").onchange = (e) => { S.ped.mud = e.target.value; S.ped.pag = 0; renderPedidos(); };
 $("#ped-csv").onclick = () => {
   const l = pedidosFiltrados();
   const cols = [...S.dash.pedidos_abertos.cols, "Idade (h)", "Sem movimento (h)"];
@@ -688,7 +958,7 @@ function renderQualidade() {
   const outros = Object.entries(q.removido_outros_depositos || {});
   const linhasF = [
     ["Linhas lidas da exportação", q.linhas_lidas, false],
-    [`Transportadora excluída (${r.transportadoras_excluidas.join(", ")}) — transferência entre filiais`, -q.removido_transportadora_excluida, true],
+    [`Transportadora ${r.transportadoras_excluidas.join(", ")} (transferências e retiradas, ver aba Transferências)`, -q.removido_transportadora_excluida, true],
     ["Sem classificação de pedido (sem centro/depósito)", -q.removido_sem_classificacao, true],
     ...outros.map(([k, v]) => [`Depósito fora da regra: ${k}`, -v, true]),
     ...(q.pedidos_duplicados_removidos ? [["Pedidos duplicados", -q.pedidos_duplicados_removidos, true]] : []),
@@ -700,6 +970,9 @@ function renderQualidade() {
   if (nm.length) avisos.push(`Status sem regra de conversão: ${nm.map(([k, v]) => `<b>${esc(k)}</b> (${v})`).join(", ")}. Inclua em <code>status_cockpit</code>.`);
   const inc = Object.entries(q.inconsistencias_datas || {});
   if (inc.length) avisos.push(`Datas fora de ordem no WMS (mantidas, só informativo): ${inc.map(([k, v]) => `${k}: ${fmt(v)}`).join("; ")}.`);
+  if (q.sem_data_faturamento) avisos.push(`${fmt(q.sem_data_faturamento)} pedidos faturados/expedidos sem data de faturamento no WMS: ficam fora do % no prazo.`);
+  if (q.comparativo_erro) avisos.push(`Não foi possível comparar com a base anterior (${esc(q.comparativo_erro)}). O restante do painel está correto.`);
+  if (S.dash.meta.sla_cortado_pela_janela) avisos.push(`O % faturado no prazo é medido a partir de ${fmtDiaLongo(S.dash.meta.sla_inicio)}: os primeiros ${S.dash.regras.sla_dias_cobertura ?? 7} dias da exportação ficam de fora porque nela faltam pedidos cadastrados antes do início.`);
   if (q.data_extracao_origem !== "nome do arquivo") avisos.push("O nome do arquivo não traz o horário de extração; foi usada a maior data encontrada na base.");
   $("#q-funil").innerHTML = `<div class="funil-q">${linhasF.map(([t, v, menos]) => `<div class="l"><span class="${menos ? "menos" : ""}">${esc(t)}</span><span class="num">${v < 0 ? "−" + fmt(-v) : fmt(v)}</span></div>`).join("")}</div>
     ${avisos.map((a) => `<div class="aviso">${ICONE_AVISO}<span>${a}</span></div>`).join("")}`;
@@ -733,7 +1006,8 @@ function renderQualidade() {
 function render() {
   if (!S.dash) return;
   atualizaFrescor();
-  ({ visao: renderVisao, acomp: renderAcomp, transp: renderTransp, pedidos: renderPedidos, qualidade: renderQualidade })[S.aba]();
+  $("#f-canal").hidden = S.aba === "transf"; // transferências não têm canal
+  ({ visao: renderVisao, acomp: renderAcomp, transp: renderTransp, pedidos: renderPedidos, transf: renderTransf, qualidade: renderQualidade })[S.aba]();
   $("#faixa-local").hidden = S.origem !== "local";
   if (S.origem === "local") $("#faixa-local-texto").textContent = ` Você está vendo ${S.local.nome} (extraída em ${fmtDataHora(S.dash.meta.data_extracao)}). Ela ainda não está publicada para o time.`;
   $("#rodape").innerHTML = `Base: ${esc(S.dash.meta.arquivo)} · período de cadastro ${fmtDataHora(S.dash.meta.periodo_base.inicio)} a ${fmtDataHora(S.dash.meta.periodo_base.fim)} · ${fmt(S.dash.qualidade.linhas_tratadas)} pedidos tratados · regras ${S.dash.meta.versao_regras} · pipeline v${S.dash.meta.versao_pipeline}`;
