@@ -1,0 +1,40 @@
+{
+  "_comentario": "Parâmetros de tratamento da base Senior WMS. Edite aqui para mudar regras sem mexer no código.",
+  "versao_regras": "2026-11-29",
+
+  "transportadoras_excluidas": ["O PROPRIO"],
+
+  "canais": {
+    "E-COMMERCE": ["B110", "B149"],
+    "LOJAS": ["B114", "B130"],
+    "GARANTIA": ["B412", "B413", "B416"]
+  },
+  "ordem_canais": ["E-COMMERCE", "LOJAS", "GARANTIA"],
+
+  "status_cockpit": {
+    "1. Importado / Gerar Onda": ["IMPORTADO", "COM CORTE", "AG FORMACAO DE ROMANEIO", "AGUARDANDO FORMACAO DE ROMANEIO", "GERADO COM CORTE"],
+    "2. Separação Iniciada": ["AG SEPARACAO", "AGUARDANDO SEPARACAO", "SEPARACAO INICIADA"],
+    "3. Separação Concluída / Conferência": ["SEPARACAO CONCLUIDA", "CONFERENCIA INICIADA", "CONFERENCIA CONCLUIDA"],
+    "4. Enviado Faturamento": ["ENVIADO PARA FATURAMENTO"],
+    "5. Faturado": ["AG COLETA", "AGUARDANDO COLETA", "FATURADO", "COLETA INICIADA"],
+    "6. Expedido": ["EXPEDIDO"],
+    "7. Cancelado": ["CANCELADO"]
+  },
+  "status_no_acompanhamento": ["1. Importado / Gerar Onda", "2. Separação Iniciada", "3. Separação Concluída / Conferência", "4. Enviado Faturamento", "5. Faturado"],
+
+  "coluna_data_acompanhamento": "Cadastrada em",
+
+  "faixas_aging_horas": [24, 48, 72],
+
+  "flag_atualizacao_horas": { "verde_ate": 2, "amarelo_ate": 4 },
+
+  "dias_leadtime": 7,
+  "dias_series": 21,
+
+  "privacidade": {
+    "_comentario": "Repositório público: o nome do cliente (Destinatário) nunca é enviado ao GitHub.",
+    "anonimizar_destinatario_na_bruta": true,
+    "remover_destinatario_na_publicacao": true,
+    "publicar_lista_pedidos_abertos": true
+  }
+}

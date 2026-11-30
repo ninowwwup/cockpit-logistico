@@ -1,0 +1,200 @@
+"""
+Processa as bases colocadas em data/entrada/ e publica o dashboard.
+
+Uso:
+    python pipeline/processar.py                    # processa data/entrada/*
+    python pipeline/processar.py --arquivo X.csv    # processa um arquivo específico
+    python pipeline/processar.py --build-site _site # monta a pasta publicada no GitHub Pages
+
+Para cada base processada:
+    data/historico/AAAA-MM-DD/HHMM__<arquivo>/bruta.<ext>.gz   -> base crua, intacta (byte a byte)
+    data/historico/AAAA-MM-DD/HHMM__<arquivo>/tratada.csv.gz   -> base tratada (regras aplicadas)
+    data/historico/AAAA-MM-DD/HHMM__<arquivo>/dashboard.json   -> visões calculadas
+    data/publicado/dashboard.json                              -> versão mais recente (a que o site mostra)
+    data/publicado/base_tratada.csv.gz                         -> download da base tratada
+    data/publicado/historico.json                              -> índice de todas as importações
+"""
+from __future__ import annotations
+
+import argparse
+import gzip
+import json
+import os
+import re
+import shutil
+import sys
+from pathlib import Path
+
+import numpy as np
+
+RAIZ = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(RAIZ / "pipeline"))
+import cockpit  # noqa: E402
+
+
+def _json_default(o):
+    if isinstance(o, (np.integer,)):
+        return int(o)
+    if isinstance(o, (np.floating,)):
+        return None if np.isnan(o) else float(o)
+    if hasattr(o, "isoformat"):
+        return o.isoformat()
+    return str(o)
+
+
+def salvar_json(obj, caminho: Path):
+    caminho.parent.mkdir(parents=True, exist_ok=True)
+    txt = json.dumps(obj, ensure_ascii=False, separators=(",", ":"), default=_json_default)
+    txt = re.sub(r"(?<=[,\[:])-?(?:NaN|Infinity)(?=[,\]}])", "null", txt)
+    caminho.write_text(txt, encoding="utf-8")
+
+
+def resumo_snapshot(dash: dict) -> dict:
+    """Linha do histórico: KPIs + backlog por canal x status (para a tendência entre importações)."""
+    a = dash["acompanhamento"]
+    i_c, i_s, i_p = a["cols"].index("Canal"), a["cols"].index("status"), a["cols"].index("pedidos")
+    por_canal: dict = {}
+    for r in a["rows"]:
+        por_canal.setdefault(r[i_c], {}).setdefault(r[i_s], 0)
+        por_canal[r[i_c]][r[i_s]] += r[i_p]
+    return {
+        "data_extracao": dash["meta"]["data_extracao"],
+        "processado_em": dash["meta"]["processado_em"],
+        "arquivo": dash["meta"]["arquivo"],
+        "enviado_por": os.environ.get("GITHUB_ACTOR", os.environ.get("USERNAME", "local")),
+        "linhas_lidas": dash["qualidade"]["linhas_lidas"],
+        "linhas_tratadas": dash["qualidade"]["linhas_tratadas"],
+        "kpis": dash["kpis"],
+        "acompanhamento_por_canal": por_canal,
+    }
+
+
+def processar_arquivo(caminho: Path, regras: dict, dados: Path) -> dict:
+    conteudo = caminho.read_bytes()
+    nome = caminho.name
+    base, dash = cockpit.processar(conteudo, nome, regras)
+
+    ext = dash["meta"]["data_extracao"]  # 2026-11-29T18:59:14
+    pasta = dados / "historico" / ext[:10] / f"{ext[11:13]}{ext[14:16]}__{Path(nome).stem.replace('.csv', '')}"
+    pasta.mkdir(parents=True, exist_ok=True)
+
+    # 1) Base crua (comprimida). Em repositório público a coluna Destinatário é esvaziada;
+    #    todas as demais colunas e valores ficam exatamente como vieram do WMS.
+    bruta, nome_b = conteudo, nome
+    if regras.get("privacidade", {}).get("anonimizar_destinatario_na_bruta", False):
+        bruta, nome_b = cockpit.anonimizar_bruta(conteudo, nome)
+    elif bruta[:2] == b"\x1f\x8b":
+        bruta = gzip.decompress(bruta)
+    nome_bruta = "bruta" + "".join(Path(nome_b.replace(".gz", "")).suffixes or [".csv"]) + ".gz"
+    with gzip.open(pasta / nome_bruta, "wb") as f:
+        f.write(bruta)
+
+    # 2) Base tratada
+    publicar = cockpit.base_para_publicar(base, regras)
+    publicar.to_csv(pasta / "tratada.csv.gz", index=False, sep=";", encoding="utf-8-sig",
+                    date_format="%d/%m/%Y %H:%M:%S", compression="gzip")
+
+    # 3) Dashboard
+    salvar_json(dash, pasta / "dashboard.json")
+
+    # 4) Publicado (apenas se for a extração mais recente)
+    pub = dados / "publicado"
+    pub.mkdir(parents=True, exist_ok=True)
+    atual = pub / "dashboard.json"
+    mais_recente = True
+    if atual.exists():
+        try:
+            mais_recente = ext >= json.loads(atual.read_text("utf-8"))["meta"]["data_extracao"]
+        except Exception:
+            pass
+    if mais_recente:
+        shutil.copy(pasta / "dashboard.json", atual)
+        shutil.copy(pasta / "tratada.csv.gz", pub / "base_tratada.csv.gz")
+
+    # 5) Índice do histórico
+    idx_path = pub / "historico.json"
+    idx = json.loads(idx_path.read_text("utf-8")) if idx_path.exists() else []
+    snap = resumo_snapshot(dash)
+    try:
+        snap["pasta"] = pasta.resolve().relative_to(RAIZ).as_posix()
+    except ValueError:
+        snap["pasta"] = pasta.as_posix()
+    idx = [s for s in idx if s["data_extracao"] != snap["data_extracao"]] + [snap]
+    idx.sort(key=lambda s: s["data_extracao"])
+    salvar_json(idx, idx_path)
+
+    q = dash["qualidade"]
+    print(f"✔ {nome}: {q['linhas_lidas']} linhas lidas → {q['linhas_tratadas']} tratadas "
+          f"(extração {ext}{', publicada' if mais_recente else ', histórico apenas'})")
+    return dash
+
+
+def reconstruir_ultima_bruta(dados: Path):
+    """Recria o arquivo original a partir de data/historico/.../bruta.*.gz mais recente."""
+    brutas = sorted((dados / "historico").glob("*/*/bruta.*.gz"))
+    if not brutas:
+        return None
+    b = brutas[-1]
+    nome_orig = b.parent.name.split("__", 1)[-1] + "".join(Path(b.name).suffixes[:-1])
+    tmp = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / nome_orig
+    tmp.write_bytes(gzip.decompress(b.read_bytes()))
+    return tmp
+
+
+def build_site(destino: Path, dados: Path):
+    if destino.exists():
+        shutil.rmtree(destino)
+    shutil.copytree(RAIZ / "site", destino)
+    (destino / "py").mkdir(exist_ok=True)
+    shutil.copy(RAIZ / "pipeline" / "cockpit.py", destino / "py" / "cockpit.py")
+    shutil.copy(RAIZ / "config" / "regras.json", destino / "py" / "regras.json")
+    if (dados / "publicado").exists():
+        shutil.copytree(dados / "publicado", destino / "data", dirs_exist_ok=True)
+    (destino / ".nojekyll").write_text("")
+    print(f"✔ site montado em {destino}")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--arquivo", nargs="*")
+    ap.add_argument("--entrada", default=str(RAIZ / "data" / "entrada"))
+    ap.add_argument("--dados", default=str(RAIZ / "data"))
+    ap.add_argument("--regras", default=str(RAIZ / "config" / "regras.json"))
+    ap.add_argument("--manter-entrada", action="store_true", help="não apaga os arquivos de entrada")
+    ap.add_argument("--build-site")
+    ap.add_argument("--reprocessar-ultima", action="store_true",
+                    help="reaplica as regras atuais na base crua mais recente do histórico")
+    a = ap.parse_args()
+
+    regras = json.loads(Path(a.regras).read_text("utf-8"))
+    dados = Path(a.dados)
+    arquivos = [Path(p) for p in a.arquivo] if a.arquivo else sorted(
+        p for p in Path(a.entrada).glob("*") if p.is_file() and not p.name.startswith(".")
+        and p.suffix.lower() in (".csv", ".gz", ".xlsx", ".txt"))
+
+    if a.reprocessar_ultima and not arquivos:
+        ult = reconstruir_ultima_bruta(dados)
+        if ult:
+            print(f"↻ reprocessando {ult.name} com as regras atuais")
+            arquivos = [ult]
+            a.manter_entrada = True
+
+    erros = 0
+    for arq in arquivos:
+        try:
+            processar_arquivo(arq, regras, dados)
+            if not a.arquivo and not a.manter_entrada:
+                arq.unlink()
+        except Exception as e:  # noqa: BLE001
+            erros += 1
+            print(f"✖ {arq.name}: {e}", file=sys.stderr)
+
+    if not arquivos:
+        print("Nenhuma base nova em data/entrada/.")
+    if a.build_site:
+        build_site(Path(a.build_site), dados)
+    sys.exit(1 if erros else 0)
+
+
+if __name__ == "__main__":
+    main()
