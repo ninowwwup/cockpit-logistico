@@ -25,15 +25,35 @@ def _default(o):
     if hasattr(o, "isoformat"): return o.isoformat()
     return str(o)
 
-def rodar(dados, nome):
-    base, dash = cockpit.processar(bytes(dados), nome, REGRAS)
+def rodar(dados, nome, ant=None, ext_ant=None):
+    anterior, ext = None, None
+    if ant is not None and ext_ant:
+        try:
+            from datetime import datetime
+            anterior, ext = cockpit.ler_tratada(bytes(ant)), datetime.fromisoformat(str(ext_ant))
+        except Exception:
+            anterior, ext = None, None  # sem comparativo, mas a importação segue
+    base, dash = cockpit.processar(bytes(dados), nome, REGRAS, anterior=anterior, ext_anterior=ext)
     txt = json.dumps(dash, ensure_ascii=False, default=_default)
     txt = re.sub(r"(?<=[,\\[:])-?(?:NaN|Infinity)(?=[,\\]}])", "null", txt)
     csv = base.to_csv(index=False, sep=";", date_format="%d/%m/%Y %H:%M:%S")
-    anon, nome_anon = cockpit.anonimizar_bruta(bytes(dados), nome)
+    anon, nome_anon = cockpit.anonimizar_bruta(
+        bytes(dados), nome, manter_transportadoras=set(REGRAS.get("transportadoras_excluidas", [])))
     return txt, csv, anon, nome_anon
 `);
   return py;
+}
+
+// Base publicada no site (para o comparativo "o que mudou"). Falha = sem comparativo.
+async function basePublicada() {
+  try {
+    const [meta, csv] = await Promise.all([
+      fetch("../data/dashboard.json", { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)),
+      fetch("../data/base_tratada.csv.gz", { cache: "no-store" }).then((r) => (r.ok ? r.arrayBuffer() : null)),
+    ]);
+    if (!meta || !csv) return null;
+    return { ext: meta.meta.data_extracao, buf: new Uint8Array(csv) };
+  } catch { return null; }
 }
 
 self.onmessage = async (e) => {
@@ -41,11 +61,13 @@ self.onmessage = async (e) => {
   try {
     self.postMessage({ tipo: "passo", i: 0 });
     pronto ??= iniciar();
-    const py = await pronto;
+    const [py, pub] = await Promise.all([pronto, basePublicada()]);
     self.postMessage({ tipo: "passo", i: 1 });
     const dados = py.toPy(new Uint8Array(e.data.buf));
     self.postMessage({ tipo: "passo", i: 2 });
-    const res = py.globals.get("rodar")(dados, e.data.nome);
+    const ant = pub ? py.toPy(pub.buf) : null;
+    const res = py.globals.get("rodar")(dados, e.data.nome, ant, pub ? pub.ext : null);
+    if (ant) ant.destroy();
     self.postMessage({ tipo: "passo", i: 3 });
     const [dash, csv, anonPy, nomeAnon] = res.toJs();
     // base crua com a coluna Destinatário em branco (é a que vai para o GitHub)
@@ -53,7 +75,7 @@ self.onmessage = async (e) => {
       : new Uint8Array(anonPy && anonPy.toJs ? anonPy.toJs() : anonPy);
     if (anonPy && anonPy.destroy) anonPy.destroy();
     res.destroy(); dados.destroy();
-    self.postMessage({ tipo: "ok", dash, csv: "\ufeff" + csv, anon, nomeAnon: String(nomeAnon || e.data.nome),
+    self.postMessage({ tipo: "ok", dash, csv: "﻿" + csv, anon, nomeAnon: String(nomeAnon || e.data.nome),
                        segundos: (performance.now() - t0) / 1000 });
   } catch (err) {
     const msg = String(err.message || err);
