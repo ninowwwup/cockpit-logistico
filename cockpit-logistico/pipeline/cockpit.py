@@ -416,6 +416,18 @@ def construir_dashboard(base: pd.DataFrame, qualidade: dict, data_ext: datetime,
                     .agg(pedidos=("Pedido de Venda", "size"), abertos=("_ab", "sum"), aguardando=("_ag", "sum"))
                     .reset_index())
 
+    # 1d) Tempo histórico de cada etapa até o faturamento (base da previsão de estouro)
+    #     etapa 1 conta do cadastro, 2 da onda, 3 da separação, 4 da conferência.
+    fat_rec = b[b["Faturado em"].notna() & (b["Faturado em"] >= dia_ref - pd.Timedelta(days=int(regras.get("dias_sla", 14)) - 1))]
+    partes = []
+    for etapa, col in (("1", "Cadastrada em"), ("2", "Onda Gerada em"), ("3", "Separado em"), ("4", "Conferido em")):
+        x = fat_rec[fat_rec[col].notna()]
+        h = (x["Faturado em"] - x[col]).dt.total_seconds() / 3600
+        g = h[h >= 0].groupby(x.loc[h >= 0, "Canal"])
+        partes.append(pd.DataFrame({"n": g.size(), "p50": g.median(), "p75": g.quantile(0.75)})
+                      .reset_index().assign(etapa=etapa))
+    ate_faturar = pd.concat(partes, ignore_index=True)[["Canal", "etapa", "n", "p50", "p75"]].round(2) if partes else pd.DataFrame()
+
     # 2) Status atual (todas as etapas, inclusive expedido e cancelado) -------
     status = (b.groupby(dims + ["Status Cockpit", "Status WMS"], dropna=False)
                 .agg(pedidos=("Pedido de Venda", "size"), unidades=("Qtde Uni", "sum"),
@@ -592,6 +604,7 @@ def construir_dashboard(base: pd.DataFrame, qualidade: dict, data_ext: datetime,
         "comparativo": comparativo,
         "acompanhamento_wms": _registros(acomp_wms),
         "transp_mix": _registros(transp_mix),
+        "ate_faturar": _registros(ate_faturar),
         "transferencias": transf_pub,
         "pedidos_abertos": pedidos,
     }
