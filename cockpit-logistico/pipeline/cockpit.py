@@ -303,6 +303,10 @@ def _etapa(s: pd.Series) -> pd.Series:
     return pd.to_numeric(s.astype("string").str.extract(r"^(\d)\.")[0], errors="coerce").fillna(0).astype(int)
 
 
+NOVO_NA_BASE = "Novo (não estava na anterior)"
+FORA_DA_BASE = "Saiu da base"
+
+
 def comparar_bases(atual: pd.DataFrame, anterior: pd.DataFrame, regras: dict) -> pd.DataFrame:
     """Classifica cada pedido pela mudança entre a base anterior e a atual.
 
@@ -400,6 +404,18 @@ def construir_dashboard(base: pd.DataFrame, qualidade: dict, data_ext: datetime,
                .size().rename("pedidos").reset_index()
                .rename(columns={"_dia": "data", "Status Cockpit": "status"}))
 
+    # 1b) Mesma dinâmica, aberta pelos status do WMS (passo a passo) ---------
+    acomp_wms = (ab.groupby(dims + ["_dia", "Status Cockpit", "Status WMS"], dropna=False)
+                   .size().rename("pedidos").reset_index()
+                   .rename(columns={"_dia": "data", "Status Cockpit": "status", "Status WMS": "status_wms"}))
+
+    # 1c) Transportadora × canal/centro/depósito (para conferir a atuação) ----
+    tm = b.assign(_ab=b["Status Cockpit"].isin(abertos_status),
+                  _ag=b["Status Cockpit"].astype(str).str.startswith("5."))
+    transp_mix = (tm.groupby(dims + ["Transportadora"], dropna=False)
+                    .agg(pedidos=("Pedido de Venda", "size"), abertos=("_ab", "sum"), aguardando=("_ag", "sum"))
+                    .reset_index())
+
     # 2) Status atual (todas as etapas, inclusive expedido e cancelado) -------
     status = (b.groupby(dims + ["Status Cockpit", "Status WMS"], dropna=False)
                 .agg(pedidos=("Pedido de Venda", "size"), unidades=("Qtde Uni", "sum"),
@@ -487,8 +503,9 @@ def construir_dashboard(base: pd.DataFrame, qualidade: dict, data_ext: datetime,
             mud = None
     if mud is not None:
         resumo = mud.groupby(dims + ["Mudança"], dropna=False).size().rename("pedidos").reset_index()
-        matriz = (mud[mud["Status anterior"].notna() & mud["Status atual"].notna()]
-                  .groupby(dims + ["Status anterior", "Status atual"], dropna=False).size()
+        mm = mud.assign(**{"Status anterior": mud["Status anterior"].fillna(NOVO_NA_BASE),
+                           "Status atual": mud["Status atual"].fillna(FORA_DA_BASE)})
+        matriz = (mm.groupby(dims + ["Status anterior", "Status atual"], dropna=False).size()
                   .rename("pedidos").reset_index().rename(columns={"Status atual": "status"}))
         comparativo = {
             "base_anterior": pd.Timestamp(ext_anterior).strftime("%Y-%m-%dT%H:%M:%S"),
@@ -573,6 +590,8 @@ def construir_dashboard(base: pd.DataFrame, qualidade: dict, data_ext: datetime,
         "transportadoras": _registros(transp),
         "sla": _registros(sla),
         "comparativo": comparativo,
+        "acompanhamento_wms": _registros(acomp_wms),
+        "transp_mix": _registros(transp_mix),
         "transferencias": transf_pub,
         "pedidos_abertos": pedidos,
     }
