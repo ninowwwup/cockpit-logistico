@@ -7,7 +7,7 @@
 
   "canais": {
     "E-COMMERCE": ["B110", "B149"],
-    "LOJAS": ["B114", "B130"],
+    "LOJAS": ["B114", "B130", "B137"],
     "GARANTIA": ["B412", "B413", "B416"]
   },
   "ordem_canais": ["E-COMMERCE", "LOJAS", "GARANTIA"],
