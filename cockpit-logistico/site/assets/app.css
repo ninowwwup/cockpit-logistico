@@ -461,3 +461,19 @@ tr.clicavel:focus-visible { outline: 2px solid var(--brand); outline-offset: -2p
   #dlg-pedido { width: 100vw; max-width: 100vw; max-height: 86vh; margin: auto 0 0; border-radius: 18px 18px 0 0; padding: 16px 18px calc(18px + env(safe-area-inset-bottom)); }
 }
 table.t td.vazio-cel { color: var(--text-secondary); font-style: italic; }
+
+/* dinâmica por status WMS */
+.pivot th.th-wms { white-space: normal; min-width: 92px; max-width: 150px; line-height: 1.2; vertical-align: bottom; }
+.pivot th.th-wms small { display: block; font-weight: 500; opacity: .75; font-size: 10.5px; margin-bottom: 2px; }
+/* transições */
+.transicoes-ajuda, .transicoes-nota { font-size: 12.5px; color: var(--text-secondary); margin: 6px 0 10px; line-height: 1.5; max-width: 90ch; }
+.transicoes-nota { margin-top: 8px; }
+table.t td.avanco, .leg-avanco { color: var(--good); font-weight: 600; }
+table.t td.volta, .leg-volta { color: var(--warning); font-weight: 600; }
+table.t tr.tot th, table.t tr.tot td, table.t td.tot { font-weight: 600; border-top: 1px solid var(--grid); }
+/* transportadora × centro */
+table.tmix th small, table.tmix td small { display: block; font-size: 10.5px; color: var(--text-secondary); font-weight: 400; }
+table.tmix td[data-t] { cursor: pointer; }
+table.tmix td[data-t]:hover { background: var(--surface-2); }
+table.tmix td.raro { background: color-mix(in srgb, var(--warning) 14%, transparent); }
+tr.clicavel { cursor: pointer; }
