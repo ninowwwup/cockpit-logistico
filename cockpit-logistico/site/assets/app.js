@@ -9,7 +9,7 @@ const S = {
   aba: "visao",
   local: null,            // { arquivo: File, csv: string, nome }
   publicadoExtracao: null,
-  ped: { busca: "", status: "TODOS", prazo: "TODOS", mud: "TODOS", transp: "TODOS", ord: "idade", dir: -1, pag: 0 },
+  ped: { busca: "", status: "TODOS", prazo: "TODOS", mud: "TODOS", transp: "TODOS", wms: "TODOS", corte: false, ord: "idade", dir: -1, pag: 0 },
 };
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -114,6 +114,7 @@ function prepara(dash) {
     acomp: objs(dash.acompanhamento),
     acompWms: dash.acompanhamento_wms ? objs(dash.acompanhamento_wms) : [],
     tmix: dash.transp_mix ? objs(dash.transp_mix) : [],
+    ateFat: dash.ate_faturar ? objs(dash.ate_faturar) : [],
     status: objs(dash.status),
     series: objs(dash.series),
     hora: objs(dash.hora),
@@ -637,7 +638,124 @@ function dadosPivot(canal, modo = "cockpit") {
   return { st, etapas, linhas, totCol, total: totCol.reduce((a, b) => a + b, 0), deps, modo };
 }
 
-function renderAcomp() { renderPivots($("#pivots"), "cockpit"); }
+function renderAcomp() { renderPivots($("#pivots"), "cockpit"); renderPlano(); }
+
+// ============================================================ PLANO DE AÇÃO
+const ehCorte = (p) => /CORTE/.test(String(p["Status WMS"] || "").toUpperCase());
+const DONO_ETAPA = {
+  "1": ["Planejamento / gerar onda", "liberar ondas e tratar cortes"],
+  "2": ["Separação", "concluir a separação das ondas abertas"],
+  "3": ["Conferência", "conferir e embalar o que já foi separado"],
+  "4": ["Faturamento", "emitir as notas do que já foi conferido"],
+};
+const COL_ETAPA = { "1": "Cadastrada em", "2": "Onda Gerada em", "3": "Separado em", "4": "Conferido em" };
+// Previsão: o pedido sai da etapa em que está e leva o tempo típico (p75 dos faturados recentes do canal) até faturar.
+function preve(p, ref) {
+  const e = String(p["Status Cockpit"]).slice(0, 1);
+  const ts = p[COL_ETAPA[e]] || p["Cadastrada em"];
+  const m = T.ateFat.find((r) => r.Canal === p.Canal && String(r.etapa) === e);
+  if (!ts || !m || !p["Limite prazo"]) return null;
+  const fim = dtBR(ts).getTime() + m.p75 * 3600e3;
+  return { fim: Math.max(fim, ref), folga: (dtBR(p["Limite prazo"]).getTime() - Math.max(fim, ref)) / 3600e3, n: m.n };
+}
+function dadosPlano(canal) {
+  const ref = dtBR(S.dash.meta.data_extracao).getTime();
+  const peds = filtra(T.pedidos).filter((p) => p.Canal === canal && /^[1-4]\./.test(p["Status Cockpit"]));
+  peds.forEach((p) => { p._prev = preve(p, ref); });
+  const atras = peds.filter((p) => p["Situação prazo"] === "Atrasado");
+  const salv = peds.filter((p) => p["Situação prazo"] !== "Atrasado");
+  const vaiEstourar = salv.filter((p) => p._prev && p._prev.folga < 0);
+  const vence12 = salv.filter((p) => p.limite != null && p.limite <= 12);
+  const cortes = filtra(T.pedidos).filter((p) => p.Canal === canal && ehCorte(p));
+  const porEtapa = ["1", "2", "3", "4"].map((e) => {
+    const l = peds.filter((p) => p["Status Cockpit"].startsWith(e + "."));
+    const at = l.filter((p) => p["Situação prazo"] === "Atrasado").length;
+    const par = l.map((p) => p.parado).sort((a, b) => a - b);
+    return { e, n: l.length, at, risco: l.filter((p) => p._prev && p._prev.folga < 0 && p["Situação prazo"] !== "Atrasado").length, parMed: par.length ? par[Math.floor(par.length / 2)] : null };
+  });
+  const gargalo = [...porEtapa].sort((a, b) => (b.at + b.risco) - (a.at + a.risco))[0];
+  // fila: primeiro os que ainda dá para salvar (menor folga prevista), depois cortes, depois atrasados mais antigos
+  const fila = [...vaiEstourar].sort((a, b) => a._prev.folga - b._prev.folga).slice(0, 8);
+  const s7 = pctPrazoCanal(canal, 0, 7), s7a = pctPrazoCanal(canal, 7, 7);
+  return { canal, peds, atras, salv, vaiEstourar, vence12, cortes, porEtapa, gargalo, fila, s7, s7a,
+    prazo: (S.dash.regras.prazos_faturamento_horas || {})[canal] };
+}
+function pctPrazoCanal(canal, desloc, dias) {
+  const fim = new Date(Date.UTC(...T.hoje.split("-").map((x, i) => +x - (i === 1 ? 1 : 0))) - desloc * 86400e3);
+  const ini = new Date(fim.getTime() - (dias - 1) * 86400e3), iso = (d) => d.toISOString().slice(0, 10);
+  const r = filtra(T.sla).filter((x) => x.Canal === canal && x.data >= iso(ini) && x.data <= iso(fim));
+  const n = soma(r, "faturados");
+  return n ? soma(r, "no_prazo") / n : null;
+}
+function textoPlano(d) {
+  const nome = NOME_CANAL[d.canal] || d.canal, linhas = [];
+  const pct = (v) => (v == null ? "–" : `${nf1.format(v * 100)}%`);
+  const tend = d.s7 != null && d.s7a != null ? ` (${d.s7 >= d.s7a ? "▲" : "▼"} ${nf1.format(Math.abs(d.s7 - d.s7a) * 100)} p.p. vs. semana anterior)` : "";
+  linhas.push({ t: "Situação", x: `${fmt(d.peds.length)} pedidos ainda não faturados; ${fmt(d.atras.length)} já passaram do prazo de ${d.prazo}h. Faturado no prazo nos últimos 7 dias: ${pct(d.s7)}${tend}.` });
+  const tot = T.ateFat.find((r) => r.Canal === d.canal && String(r.etapa) === "1");
+  const lt = (S.dash.leadtime || []).filter((l) => l.chave === d.canal && ["Cadastro → Onda", "Onda → Separado", "Separado → Conferido", "Conferido → Faturado"].includes(l.etapa) && l.mediana != null);
+  if (tot && lt.length) {
+    const soma4 = lt.reduce((a, l) => a + l.mediana, 0), maior = [...lt].sort((a, b) => b.mediana - a.mediana)[0];
+    const cabe = tot.p50 <= d.prazo;
+    linhas.push({ t: "Diagnóstico", x: `Nos últimos 14 dias, metade dos pedidos levou até ${fmtHoras(tot.p50)} do cadastro ao faturamento e 1 em cada 4 passou de ${fmtHoras(tot.p75)} (prazo: ${d.prazo}h). ${cabe ? "O processo comporta o prazo; os atrasos vêm da cauda de pedidos que ficam parados." : "O fluxo típico já é maior que o prazo: sem mudar o processo, o canal não chega ao SLA só com mutirão."} O maior tempo está em ${maior.etapa} (mediana ${fmtHoras(maior.mediana)}, ${nf1.format((maior.mediana / soma4) * 100)}% do caminho): é a etapa onde ganhar tempo mais aproxima o canal do prazo.` });
+  }
+  if (d.vaiEstourar.length) linhas.push({ p: 1, t: "Salvar o SLA de hoje", x: `${fmt(d.vaiEstourar.length)} pedidos ainda estão no prazo, mas pelo ritmo histórico do canal vão estourar. São eles que movem o indicador: priorizar a fila abaixo, começando pelos de menor folga.${d.vence12.length ? ` ${fmt(d.vence12.length)} vencem nas próximas 12h.` : ""}` });
+  if (d.cortes.length) {
+    const atC = d.cortes.filter((p) => p["Situação prazo"] === "Atrasado").length;
+    const velho = Math.max(...d.cortes.map((p) => p.idade));
+    linhas.push({ p: 2, t: "Tratar os cortes", x: `${fmt(d.cortes.length)} pedidos com corte no WMS (${fmt(atC)} já atrasados, o mais antigo há ${fmtHoras(velho)}). Corte trava o pedido até alguém decidir: repor/remanejar o estoque e liberar, ou cancelar e reprocessar. Cobrar de Planejamento/Inventário um retorno por pedido.` });
+  }
+  if (d.gargalo && d.gargalo.at + d.gargalo.risco > 0) {
+    const [dono, acao] = DONO_ETAPA[d.gargalo.e];
+    linhas.push({ p: 3, t: `Gargalo: ${ROT_CURTO[S.dash.regras.status_no_acompanhamento[+d.gargalo.e - 1]] || "etapa " + d.gargalo.e}`, x: `É a etapa com mais pedidos atrasados ou previstos para atrasar (${fmt(d.gargalo.at)} atrasados + ${fmt(d.gargalo.risco)} em rota de atraso, de ${fmt(d.gargalo.n)}). Parados em média ${d.gargalo.parMed != null ? fmtHoras(d.gargalo.parMed) : "–"} sem movimento. Responsável: ${dono} — ${acao}.` });
+  }
+  if (d.atras.length) {
+    const velhos = [...d.atras].sort((a, b) => b.idade - a.idade);
+    linhas.push({ p: 4, t: "Zerar o backlog atrasado", x: `${fmt(d.atras.length)} pedidos já fora do prazo, o mais antigo com ${fmtHoras(velhos[0].idade)}. Não recuperam o SLA, mas seguram estoque e geram reclamação: definir um mutirão por idade, do mais antigo para o mais novo, sem tirar gente da fila do item 1.` });
+  }
+  let k = 0; linhas.forEach((l) => { if (l.p) l.p = ++k; });
+  return linhas;
+}
+function renderPlano() {
+  if (!S.dash.pedidos_abertos) { $("#planos").innerHTML = ""; return; }
+  const canais = S.dash.regras.ordem_canais.filter((c) => S.filtros.canal === "TODOS" || c === S.filtros.canal);
+  $("#planos").innerHTML = canais.map((c) => {
+    const d = dadosPlano(c), itens = textoPlano(d);
+    S.planos ??= {}; S.planos[c] = { d, itens };
+    const fila = d.fila.length ? `<div class="tabela-wrap"><table class="t plano-fila"><thead><tr><th>Pedido</th><th>Etapa · status WMS</th><th class="num">Vence em</th><th class="num">Previsão de faturar</th></tr></thead><tbody>
+      ${d.fila.map((p, i) => `<tr class="clicavel" data-pf="${c}|${i}" tabindex="0"><td>${esc(p["Pedido de Venda"])}</td><td>${esc(ROT_CURTO[p["Status Cockpit"]] || p["Status Cockpit"])} · ${esc(p["Status WMS"])}</td>
+        <td class="num">${fmtHoras(Math.max(p.limite, 0))}</td><td class="num"><span class="alerta">${fmtHoras(-p._prev.folga)} depois do prazo</span></td></tr>`).join("")}</tbody></table></div>` : "";
+    return `<article class="plano-card" style="--cor:${CORES_CANAL[c]}">
+      <header><h3>${esc(NOME_CANAL[c] || c)} <small>prazo ${d.prazo}h do cadastro ao faturamento</small></h3>
+        <div style="display:flex;gap:6px"><button class="btn" data-plano="${c}">Copiar plano</button>${d.cortes.length ? `<button class="btn" data-cortes="${c}">Ver ${fmt(d.cortes.length)} cortes</button>` : ""}</div></header>
+      <ol class="plano-itens">${itens.map((l) => `<li class="${l.p ? "p" + l.p : "sit"}"><b>${l.p ? `Prioridade ${l.p} · ` : ""}${esc(l.t)}</b><span>${esc(l.x)}</span></li>`).join("")}</ol>
+      ${fila ? `<h4>Fila para salvar o prazo (os ${d.fila.length} de menor folga)</h4>${fila}` : ""}
+    </article>`;
+  }).join("");
+  const ateTxt = T.ateFat.length ? "" : " Esta base ainda não tem o histórico de tempo até faturar; a previsão aparece na próxima base publicada.";
+  $("#plano-metodo").innerHTML = `<p>Para cada pedido ainda não faturado, o painel pega a etapa em que ele está e soma o tempo que <b>75% dos pedidos do mesmo canal</b> levaram dessa etapa até o faturamento nos últimos 14 dias. Se essa previsão passa do limite do prazo, o pedido entra em "rota de atraso".${ateTxt}</p>
+    <p>A ordem das prioridades segue o impacto no indicador: (1) pedidos que ainda estão no prazo mas vão estourar, porque são os únicos que ainda contam a favor do SLA; (2) cortes, porque travam o pedido até uma decisão; (3) a etapa com mais atrasos, para cobrar o responsável; (4) o backlog já atrasado, do mais antigo para o mais novo.</p>
+    <p>Cortes = status WMS com "CORTE" (COM CORTE, GERADO/GERADA COM CORTE). Os números respeitam os filtros de canal, centro e depósito no topo.</p>`;
+}
+$("#planos").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-plano]");
+  if (b) {
+    const { d, itens } = S.planos[b.dataset.plano];
+    const txt = [`*Plano de ação · ${NOME_CANAL[d.canal] || d.canal}* — base de ${fmtDataHora(S.dash.meta.data_extracao)}`,
+      ...itens.map((l) => `${l.p ? `${l.p}) *${l.t}*` : `*${l.t}*`}: ${l.x}`),
+      ...(d.fila.length ? ["", "*Fila para salvar o prazo:*", ...d.fila.map((p) => `• ${p["Pedido de Venda"]} — ${ROT_CURTO[p["Status Cockpit"]] || p["Status Cockpit"]} (${p["Status WMS"]}), vence em ${fmtHoras(Math.max(p.limite, 0))}`)] : [])].join("\n");
+    navigator.clipboard.writeText(txt).then(() => toast("Plano copiado. Cole no WhatsApp ou e-mail do time."), () => toast("Não foi possível copiar."));
+    return;
+  }
+  const bc = e.target.closest("button[data-cortes]");
+  if (bc) {
+    S.filtros = { canal: bc.dataset.cortes, centro: S.filtros.centro, deposito: S.filtros.deposito };
+    Object.assign(S.ped, { busca: "", status: "TODOS", prazo: "TODOS", mud: "TODOS", transp: "TODOS", wms: "TODOS", corte: true, pag: 0 });
+    montaFiltros(); $('.abas button[data-aba="pedidos"]').click(); return;
+  }
+  const tr = e.target.closest("tr[data-pf]");
+  if (tr) { const [c, i] = tr.dataset.pf.split("|"); abrePedido(S.planos[c].d.fila[+i]); }
+});
 function renderWms() {
   if (!T.acompWms.length) { $("#pivots-wms").innerHTML = `<div class="vazio">Esta base foi publicada antes da dinâmica por status do WMS. Ela aparece na próxima base publicada.</div>`; return; }
   renderPivots($("#pivots-wms"), "wms");
@@ -812,7 +930,7 @@ function renderTmix() {
 }
 function abrePedidosDe(transp, etapa = "TODOS", canal = null, centro = null) {
   if (canal) S.filtros = { canal, centro: centro || "TODOS", deposito: "TODOS" };
-  Object.assign(S.ped, { busca: "", status: etapa, prazo: "TODOS", mud: "TODOS", transp, pag: 0 });
+  Object.assign(S.ped, { busca: "", status: etapa, prazo: "TODOS", mud: "TODOS", transp, wms: "TODOS", corte: false, pag: 0 });
   $("#ped-busca").value = "";
   montaFiltros();
   $('.abas button[data-aba="pedidos"]').click();
@@ -840,6 +958,8 @@ function pedidosFiltrados() {
     (f.prazo === "TODOS" || p["Situação prazo"] === f.prazo) &&
     (f.mud === "TODOS" || p["Mudança"] === f.mud) &&
     (f.transp === "TODOS" || (p.Transportadora || "(sem transportadora)") === f.transp) &&
+    (f.wms === "TODOS" || p["Status WMS"] === f.wms) &&
+    (!f.corte || ehCorte(p)) &&
     (!q || [p["Pedido de Venda"], p["Nota Fiscal"], p.Onda, p.Carga, p.Transportadora, p["Status WMS"]].some((v) => String(v ?? "").toUpperCase().includes(q))));
   const k = f.ord;
   l.sort((a, b) => (a[k] > b[k] ? 1 : a[k] < b[k] ? -1 : 0) * f.dir);
@@ -850,6 +970,8 @@ function renderPedidos() {
   const st = S.dash.regras.status_no_acompanhamento, fx = S.dash.regras.faixas_aging_horas;
   const transps = [...new Set(filtra(T.pedidos).map((p) => p.Transportadora || "(sem transportadora)"))].sort();
   if (S.ped.transp !== "TODOS" && !transps.includes(S.ped.transp)) transps.unshift(S.ped.transp);
+  const wmsL = [...new Set(filtra(T.pedidos).map((p) => p["Status WMS"]).filter(Boolean))].sort();
+  $("#ped-wms").innerHTML = `<option value="TODOS">${S.ped.corte ? "Todos com corte" : "Qualquer status WMS"}</option>` + wmsL.map((w) => `<option ${w === S.ped.wms ? "selected" : ""}>${esc(w)}</option>`).join("");
   $("#ped-transp").innerHTML = `<option value="TODOS">Todas as transportadoras</option>` + transps.map((t) => `<option ${t === S.ped.transp ? "selected" : ""}>${esc(t)}</option>`).join("");
   $("#ped-status").innerHTML = `<option value="TODOS">Todas as etapas</option>` + st.map((s) => `<option ${s === S.ped.status ? "selected" : ""}>${s}</option>`).join("");
   const sits = ["Atrasado", "Em risco", "No prazo", "Faturado no prazo", "Faturado fora do prazo"];
@@ -1041,6 +1163,7 @@ function abrePedido(p) {
 $("#dlg-pedido").addEventListener("click", (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); });
 let tBusca;
 $("#ped-busca").oninput = (e) => { clearTimeout(tBusca); tBusca = setTimeout(() => { S.ped.busca = e.target.value; S.ped.pag = 0; renderPedidos(); }, 180); };
+$("#ped-wms").onchange = (e) => { S.ped.wms = e.target.value; S.ped.corte = false; S.ped.pag = 0; renderPedidos(); };
 $("#ped-transp").onchange = (e) => { S.ped.transp = e.target.value; S.ped.pag = 0; renderPedidos(); };
 $("#ped-status").onchange = (e) => { S.ped.status = e.target.value; S.ped.pag = 0; renderPedidos(); };
 $("#ped-prazo").onchange = (e) => { S.ped.prazo = e.target.value; S.ped.pag = 0; renderPedidos(); };
