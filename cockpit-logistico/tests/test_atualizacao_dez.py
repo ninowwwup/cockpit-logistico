@@ -55,3 +55,13 @@ def _tratada(regras, linhas):
     buf = io.BytesIO()
     b.to_csv(buf, index=False, sep=";", encoding="utf-8-sig", date_format="%d/%m/%Y %H:%M:%S", compression="gzip")
     return buf.getvalue()
+
+
+def test_tempo_ate_faturar_por_etapa(regras):
+    ls = [linha(str(i), status="FATURADO", cad="29/11/2026 08:00:00", onda="29/11/2026 10:00:00",
+                sep="29/11/2026 11:00:00", conf="29/11/2026 12:00:00", fat=f"29/11/2026 {13 + i}:00:00") for i in range(4)]
+    _, dash = cockpit.processar(csv_bytes(ls), EXT, regras)
+    t = _df(dash, "ate_faturar").set_index(["Canal", "etapa"])
+    assert t.loc[("E-COMMERCE", "1"), "n"] == 4
+    assert t.loc[("E-COMMERCE", "1"), "p50"] == 6.5      # cadastro 08h → fat 13..16h
+    assert t.loc[("E-COMMERCE", "4"), "p75"] == 3.25     # conferido 12h → 1,2,3,4h
