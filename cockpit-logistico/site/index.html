@@ -170,6 +170,14 @@
         </div>
       </div>
       <div id="pivots"></div>
+      <section class="plano" aria-labelledby="plano-tit">
+        <div class="plano-topo">
+          <div><h2 id="plano-tit">Plano de ação por canal</h2>
+          <p id="plano-sub">Onde atacar primeiro para voltar a cumprir o prazo de faturamento, com base nos pedidos em aberto desta base.</p></div>
+        </div>
+        <div id="planos"></div>
+        <details class="plano-metodo"><summary>Como as prioridades são calculadas</summary><div id="plano-metodo"></div></details>
+      </section>
     </section>
 
     <section class="aba" id="aba-wms" hidden>
@@ -204,6 +212,7 @@
             <select id="ped-prazo" aria-label="Situação do prazo"></select>
             <select id="ped-mud" aria-label="Mudança desde a base anterior" hidden></select>
             <select id="ped-transp" aria-label="Transportadora"></select>
+            <select id="ped-wms" aria-label="Status WMS"></select>
             <button class="btn so-desktop" id="ped-csv">Exportar CSV</button>
           </div>
         </header>
