@@ -9,7 +9,7 @@ const S = {
   aba: "visao",
   local: null,            // { arquivo: File, csv: string, nome }
   publicadoExtracao: null,
-  ped: { busca: "", status: "TODOS", prazo: "TODOS", mud: "TODOS", ord: "idade", dir: -1, pag: 0 },
+  ped: { busca: "", status: "TODOS", prazo: "TODOS", mud: "TODOS", transp: "TODOS", ord: "idade", dir: -1, pag: 0 },
 };
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -112,6 +112,8 @@ function prepara(dash) {
   S.dash = dash;
   T = {
     acomp: objs(dash.acompanhamento),
+    acompWms: dash.acompanhamento_wms ? objs(dash.acompanhamento_wms) : [],
+    tmix: dash.transp_mix ? objs(dash.transp_mix) : [],
     status: objs(dash.status),
     series: objs(dash.series),
     hora: objs(dash.hora),
@@ -279,12 +281,13 @@ function rotuloCurto(c, W) {
 }
 
 // barras horizontais empilhadas
-function barrasH(cont, { cats, series, total = true, unidade = "pedidos" }) {
+function barrasH(cont, { cats, series, total = true, unidade = "pedidos", aoClicar = null }) {
   cont.innerHTML = "";
   const vis = series.filter((s) => s.valores.some((v) => v > 0));
   if (!cats.length || !vis.length) { cont.innerHTML = `<div class="vazio">Sem pedidos para este filtro</div>`; return; }
   if (vis.length > 1) cont.insertAdjacentHTML("beforeend", legenda(vis.map((s) => ({ nome: s.nome, cor: s.cor }))));
   const W0 = Math.max(cont.clientWidth, 280);
+  const originais = cats;
   const curtos = cats.map((c) => rotuloCurto(String(c), W0));
   cats = curtos;
   const maxRot = Math.max(...cats.map((c) => medeTexto(String(c))));
@@ -305,6 +308,7 @@ function barrasH(cont, { cats, series, total = true, unidade = "pedidos" }) {
     const y = i * linhaH + (linhaH - barH) / 2;
     const t = el("text", { x: padE - 12, y: y + barH / 2 + 4, "text-anchor": "end", class: "cat" }, svg);
     t.textContent = c;
+    if (aoClicar) { t.style.cursor = "pointer"; t.addEventListener("click", () => aoClicar(originais[i])); }
     let x = padE;
     const segs = vis.map((s) => ({ s, v: s.valores[i] || 0 })).filter((o) => o.v > 0);
     segs.forEach((o, j) => {
@@ -312,6 +316,7 @@ function barrasH(cont, { cats, series, total = true, unidade = "pedidos" }) {
       const ultimo = j === segs.length - 1;
       const p = el("path", { d: ultimo ? pathBarraH(x, y, w, barH, 4) : `M${x},${y}h${w}v${barH}h-${w}z`, fill: o.s.cor, class: "seg-h" }, svg);
       const html = `<b>${esc(c)}</b>${vis.length > 1 ? linhaTip(o.s.cor, o.s.nome, fmt(o.v)) + linhaTip("", "Total da etapa", fmt(tot[i])) : linhaTip("", unidade, fmt(o.v))}`;
+      if (aoClicar) { p.style.cursor = "pointer"; p.addEventListener("click", () => aoClicar(originais[i])); }
       p.addEventListener("mousemove", (e) => mostraTip(html, e));
       p.addEventListener("mouseleave", escondeTip);
       x += sx(o.v);
@@ -537,16 +542,40 @@ function renderMudou() {
       ? `<button class="mud" data-mud="${k}" title="Ver estes pedidos em aberto">${corpo}</button>`
       : `<div class="mud">${corpo}</div>`;
   }).join("");
-  // transições de etapa (antes × agora)
+  renderTransicoes(c);
+}
+// Linhas = etapa na base anterior; colunas = etapa nesta base. Só pedidos que estavam em operação
+// (etapas 1–5) ou que entraram; quem já estava expedido/cancelado vai para a nota abaixo da tabela.
+function renderTransicoes(c) {
+  const NOVO = "Novo (não estava na anterior)", FORA = "Saiu da base";
   const st = Object.keys(S.dash.regras.status_cockpit);
+  const ops = S.dash.regras.status_no_acompanhamento;
   const mat = filtra(T.mudMatriz);
-  const de = st.filter((x) => mat.some((r) => r["Status anterior"] === x));
-  const para = st.filter((x) => mat.some((r) => r.status === x));
   const n = (a, b) => soma(mat.filter((r) => r["Status anterior"] === a && r.status === b), "pedidos");
-  const curto = (x) => ROT_CURTO[x] || x;
-  $("#t-transicoes").innerHTML = `<div class="tabela-wrap"><table class="t"><thead><tr><th>Antes ↓ · Agora →</th>${para.map((b) => `<th class="num" title="${esc(b)}">${esc(curto(b))}</th>`).join("")}</tr></thead>
-    <tbody>${de.map((a) => `<tr><th title="${esc(a)}">${esc(curto(a))}</th>${para.map((b) => { const v = n(a, b);
-      return `<td class="num ${a === b ? "diag" : ""} ${v ? "" : "zero"}">${v ? fmt(v) : "–"}</td>`; }).join("")}</tr>`).join("")}</tbody></table></div>`;
+  const de = [...ops.filter((x) => mat.some((r) => r["Status anterior"] === x)), ...(mat.some((r) => r["Status anterior"] === NOVO) ? [NOVO] : [])];
+  const para = [...st.filter((x) => mat.some((r) => r.status === x && de.includes(r["Status anterior"]))), ...(mat.some((r) => r.status === FORA && de.includes(r["Status anterior"])) ? [FORA] : [])];
+  const idx = (x) => st.indexOf(x);
+  const curto = (x) => (x === NOVO ? "Novos" : x === FORA ? "Saiu da base" : ROT_CURTO[x] || x);
+  const cls = (a, b) => {
+    if (a === NOVO || b === FORA) return "";
+    if (a === b) return "diag";
+    if (b.startsWith("7")) return "";
+    return idx(b) > idx(a) ? "avanco" : "volta";
+  };
+  const tip = (a, b, v) => a === NOVO ? `${fmt(v)} pedidos novos já estão em ${b}` : b === FORA ? `${fmt(v)} pedidos em ${a} não estão nesta base (cadastro antes do início da janela ou removidos)`
+    : a === b ? `${fmt(v)} pedidos continuam em ${a}` : `${fmt(v)} pedidos foram de ${a} para ${b}`;
+  const totL = de.map((a) => para.reduce((s, b) => s + n(a, b), 0));
+  const totC = para.map((b) => de.reduce((s, a) => s + n(a, b), 0));
+  const concl = ["6. Expedido", "7. Cancelado"].map((a) => [a, soma(mat.filter((r) => r["Status anterior"] === a && r.status === a), "pedidos"),
+    soma(mat.filter((r) => r["Status anterior"] === a && r.status === FORA), "pedidos")]);
+  $("#transicoes-ajuda").innerHTML = `Cada <b>linha</b> é a etapa do pedido na base de ${fmtDataHora(c.base_anterior)}; cada <b>coluna</b>, a etapa nesta base (${fmtDataHora(S.dash.meta.data_extracao)}).
+    Na diagonal (cinza) o pedido continuou na mesma etapa; <span class="leg-avanco">à direita, avançou</span>; <span class="leg-volta">à esquerda, voltou de etapa</span>.
+    A linha <b>Novos</b> mostra em que etapa já estão os pedidos que entraram desde a base anterior.`;
+  $("#t-transicoes").innerHTML = `<div class="tabela-wrap"><table class="t transicoes-t"><thead><tr><th>Antes ↓ · Agora →</th>${para.map((b) => `<th class="num" title="${esc(b)}">${esc(curto(b))}</th>`).join("")}<th class="num">Total antes</th></tr></thead>
+    <tbody>${de.map((a, i) => `<tr><th title="${esc(a)}">${esc(curto(a))}</th>${para.map((b) => { const v = n(a, b);
+      return `<td class="num ${v ? cls(a, b) : a === b ? "diag zero" : "zero"}" ${v ? `title="${esc(tip(a, b, v))}"` : ""}>${v ? fmt(v) : "–"}</td>`; }).join("")}<td class="num tot">${fmt(totL[i])}</td></tr>`).join("")}
+    <tr class="tot"><th>Total agora</th>${totC.map((v) => `<td class="num">${fmt(v)}</td>`).join("")}<td class="num">${fmt(totL.reduce((a, b) => a + b, 0))}</td></tr></tbody></table></div>
+    <p class="transicoes-nota">Fora da tabela: ${concl.map(([a, fica, sai]) => `${fmt(fica + sai)} pedidos que já estavam em ${a.slice(3).toLowerCase()} (${fmt(fica)} continuam, ${fmt(sai)} saíram da base)`).join(" · ")}.</p>`;
 }
 $("#mudou-chips").addEventListener("click", (e) => {
   const b = e.target.closest("button[data-mud]"); if (!b) return;
@@ -581,36 +610,55 @@ function renderRitmo() {
 $("#sel-ritmo").onchange = () => S.dash && renderRitmo();
 
 // ============================================================ ACOMPANHAMENTO GERAL (dinâmicas)
-function dadosPivot(canal) {
-  const st = S.dash.regras.status_no_acompanhamento;
-  const rows = T.acomp.filter((r) => r.Canal === canal &&
+// modo "cockpit" = colunas pelas etapas do Cockpit; "wms" = pelos status do Senior WMS
+function colunasWms() {
+  const etapas = S.dash.regras.status_no_acompanhamento;
+  const tot = {};
+  T.acompWms.forEach((r) => { tot[r.status_wms] = (tot[r.status_wms] || 0) + r.pedidos; });
+  const et = {}; T.acompWms.forEach((r) => { et[r.status_wms] = r.status; });
+  return Object.keys(tot).sort((a, b) => etapas.indexOf(et[a]) - etapas.indexOf(et[b]) || tot[b] - tot[a] || a.localeCompare(b))
+    .map((w) => ({ w, etapa: String(et[w]).split(".")[0] }));
+}
+function dadosPivot(canal, modo = "cockpit") {
+  const wms = modo === "wms";
+  const cols = wms ? colunasWms() : null;
+  const st = wms ? cols.map((c) => c.w) : S.dash.regras.status_no_acompanhamento;
+  const chave = wms ? "status_wms" : "status";
+  const rows = (wms ? T.acompWms : T.acomp).filter((r) => r.Canal === canal &&
     (S.filtros.centro === "TODOS" || r.Centro === S.filtros.centro) &&
     (S.filtros.deposito === "TODOS" || r["Depósito"] === S.filtros.deposito));
   const dias = [...new Set(rows.map((r) => r.data))].sort();
   const m = {};
-  rows.forEach((r) => { m[r.data] ??= {}; m[r.data][r.status] = (m[r.data][r.status] || 0) + r.pedidos; });
+  rows.forEach((r) => { m[r.data] ??= {}; m[r.data][r[chave]] = (m[r.data][r[chave]] || 0) + r.pedidos; });
   const linhas = dias.map((d) => ({ d, v: st.map((s) => m[d][s] || 0) }));
   const totCol = st.map((_, i) => linhas.reduce((a, l) => a + l.v[i], 0));
   const deps = [...new Set(rows.map((r) => r["Depósito"]))].sort();
-  return { st, linhas, totCol, total: totCol.reduce((a, b) => a + b, 0), deps };
+  const etapas = wms ? cols.map((c) => c.etapa) : null;
+  return { st, etapas, linhas, totCol, total: totCol.reduce((a, b) => a + b, 0), deps, modo };
 }
 
-function renderAcomp() {
+function renderAcomp() { renderPivots($("#pivots"), "cockpit"); }
+function renderWms() {
+  if (!T.acompWms.length) { $("#pivots-wms").innerHTML = `<div class="vazio">Esta base foi publicada antes da dinâmica por status do WMS. Ela aparece na próxima base publicada.</div>`; return; }
+  renderPivots($("#pivots-wms"), "wms");
+}
+function renderPivots(cont, modo) {
   const canais = S.dash.regras.ordem_canais.filter((c) => S.filtros.canal === "TODOS" || c === S.filtros.canal);
   const cab = `DATA ${fmtDiaLongo(T.hoje)}`;
-  $("#pivots").innerHTML = canais.map((c) => {
-    const p = dadosPivot(c);
+  cont.innerHTML = canais.map((c) => {
+    const p = dadosPivot(c, modo);
     const maxCel = Math.max(1, ...p.linhas.flatMap((l) => l.v));
     const heat = (v) => (v ? `style="background: rgba(var(--heat), ${(0.06 + 0.32 * (v / maxCel)).toFixed(3)})"` : "");
-    return `<section class="pivot" data-canal="${c}">
+    const th = (s, i) => p.etapas ? `<th class="th-wms"><small>etapa ${p.etapas[i]}</small>${esc(s)}</th>` : `<th>${s}</th>`;
+    return `<section class="pivot" data-canal="${c}" data-modo="${modo}">
       <div class="pivot-titulo"><h2>${c}<span class="total">${fmt(p.total)} em aberto</span></h2>
         <div style="display:flex;gap:6px">
-          ${PODE_COMPARTILHAR ? `<button class="btn" data-share="${c}" aria-label="Compartilhar imagem de ${c}"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 12V3m0 0L6.5 6.5M10 3l3.5 3.5M5 9H4v8h12V9h-1"/></svg>Compartilhar</button>` : ""}
+          <button class="btn" data-tabela="${c}" aria-label="Copiar a dinâmica de ${c} como tabela"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="4" width="14" height="12" rx="1.5"/><path d="M3 8h14M3 12h14M8 4v12"/></svg>Copiar tabela</button>
           <button class="btn so-desktop" data-copiar="${c}">Copiar imagem</button>
-          <button class="btn ${PODE_COMPARTILHAR ? "so-desktop" : ""}" data-png="${c}" aria-label="Baixar imagem de ${c}">PNG</button>
+          <button class="btn" data-png="${c}" aria-label="Baixar imagem de ${c}">PNG</button>
         </div></div>
       ${p.linhas.length ? `<div class="tabela-wrap"><table>
-        <thead><tr><th>${cab}</th>${p.st.map((s) => `<th>${s}</th>`).join("")}<th>Total Geral</th></tr></thead>
+        <thead><tr><th>${cab}</th>${p.st.map(th).join("")}<th>Total Geral</th></tr></thead>
         <tbody>${p.linhas.map((l) => `<tr><td>${fmtDiaCurto(l.d)}</td>${l.v.map((v) => `<td class="cel" ${heat(v)}>${v ? fmt(v) : ""}</td>`).join("")}<td class="tot">${fmt(l.v.reduce((a, b) => a + b, 0))}</td></tr>`).join("")}
         <tr class="tot"><td>Total Geral</td>${p.totCol.map((v) => `<td>${fmt(v)}</td>`).join("")}<td>${fmt(p.total)}</td></tr></tbody>
       </table></div>` : `<div class="vazio">Nenhum pedido em aberto neste canal.</div>`}
@@ -619,9 +667,30 @@ function renderAcomp() {
   }).join("");
 }
 
+// dinâmica como tabela (TSV + HTML) para colar no Excel
+async function copiaTabela(canal, modo) {
+  const p = dadosPivot(canal, modo);
+  const dataBR = (d) => d.split("-").reverse().join("/");
+  const cab = ["DATA", ...p.st, "Total Geral"];
+  const linhas = p.linhas.map((l) => [dataBR(l.d), ...l.v.map((v) => (v ? String(v) : "")), String(l.v.reduce((a, b) => a + b, 0))]);
+  const tot = ["Total Geral", ...p.totCol.map(String), String(p.total)];
+  const todas = [cab, ...linhas, tot];
+  const tsv = todas.map((r) => r.join("\t")).join("\r\n");
+  const html = `<table><caption>${esc(canal)}${modo === "wms" ? " · status WMS" : ""} · base ${esc(fmtDataHora(S.dash.meta.data_extracao))}</caption>${todas.map((r, i) =>
+    `<tr>${r.map((c, j) => (i === 0 || i === todas.length - 1 ? `<th>${esc(c)}</th>` : j ? `<td>${esc(c)}</td>` : `<td>${esc(c)}</td>`)).join("")}</tr>`).join("")}</table>`;
+  try {
+    if (window.ClipboardItem) await navigator.clipboard.write([new ClipboardItem({ "text/plain": new Blob([tsv], { type: "text/plain" }), "text/html": new Blob([html], { type: "text/html" }) })]);
+    else await navigator.clipboard.writeText(tsv);
+    toast(`Tabela de ${NOME_CANAL[canal] || canal} copiada. Cole no Excel (Ctrl+V).`);
+  } catch {
+    try { await navigator.clipboard.writeText(tsv); toast("Tabela copiada. Cole no Excel (Ctrl+V)."); }
+    catch { baixa(new Blob(["\ufeff" + todas.map((r) => r.join(";")).join("\r\n")], { type: "text/csv" }), `dinamica-${canal.toLowerCase()}.csv`); toast("Seu navegador não permitiu copiar; a tabela foi baixada em CSV."); }
+  }
+}
+
 // desenha a dinâmica em canvas (para colar no WhatsApp)
-function canvasPivot(canal) {
-  const p = dadosPivot(canal);
+function canvasPivot(canal, modo = "cockpit") {
+  const p = dadosPivot(canal, modo);
   const esc2 = 2, fonte = '13px "Fira Sans", "Segoe UI", system-ui, sans-serif', fonteB = 'bold 13px "Fira Sans", "Segoe UI", system-ui, sans-serif';
   const cab = [`DATA ${fmtDiaLongo(T.hoje)}`, ...p.st, "Total Geral"];
   const corpo = p.linhas.map((l) => [fmtDiaCurto(l.d), ...l.v.map((v) => (v ? fmt(v) : "")), fmt(l.v.reduce((a, b) => a + b, 0))]);
@@ -637,7 +706,7 @@ function canvasPivot(canal) {
   gr.addColorStop(0, "#0A2F6E"); gr.addColorStop(.58, "#1857C8"); gr.addColorStop(1, "#2FA4E7");
   x.fillStyle = gr; x.fillRect(0, 0, W, hT);
   x.fillStyle = "#fff"; x.font = 'bold 18px "Fira Sans", "Segoe UI", system-ui, sans-serif'; x.textAlign = "center"; x.textBaseline = "middle";
-  x.fillText(canal, W / 2, hT / 2);
+  x.fillText(modo === "wms" ? `${canal} · status WMS` : canal, W / 2, hT / 2);
   x.fillStyle = "#123F96"; x.fillRect(0, hT, W, hC);
   x.fillStyle = "#fff"; x.font = 'bold 11.5px "Fira Sans", "Segoe UI", system-ui, sans-serif';
   let cx = 0; cab.forEach((h, i) => { x.fillText(h, cx + larg[i] / 2, hT + hC / 2); cx += larg[i]; });
@@ -661,26 +730,21 @@ function baixa(blob, nome) {
   document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
 }
 const nomeImg = (c) => `${c.replace(/\W+/g, "_")}_${T.hoje}_${pad(T.horaRef)}h.png`;
-$("#pivots").addEventListener("click", async (e) => {
+const cliquePivot = async (e) => {
   const b = e.target.closest("button"); if (!b) return;
-  if (b.dataset.share) {
-    const c = b.dataset.share;
-    const arq = new File([await blobDe(canvasPivot(c))], nomeImg(c), { type: "image/png" });
-    try {
-      if (navigator.canShare && navigator.canShare({ files: [arq] }))
-        await navigator.share({ files: [arq], title: `Acompanhamento Geral · ${c}`, text: `${c} — base de ${fmtDataHora(S.dash.meta.data_extracao)}` });
-      else baixa(arq, arq.name);
-    } catch (err) { if (err.name !== "AbortError") baixa(arq, arq.name); }
-    return;
-  }
-  if (b.dataset.png) baixa(await blobDe(canvasPivot(b.dataset.png)), nomeImg(b.dataset.png));
+  const modo = b.closest(".pivot")?.dataset.modo || "cockpit";
+  const nome = (c) => (modo === "wms" ? nomeImg(c).replace(".png", "-status-wms.png") : nomeImg(c));
+  if (b.dataset.tabela) return copiaTabela(b.dataset.tabela, modo);
+  if (b.dataset.png) baixa(await blobDe(canvasPivot(b.dataset.png, modo)), nome(b.dataset.png));
   if (b.dataset.copiar) {
     try {
-      await navigator.clipboard.write([new ClipboardItem({ "image/png": blobDe(canvasPivot(b.dataset.copiar)) })]);
+      await navigator.clipboard.write([new ClipboardItem({ "image/png": blobDe(canvasPivot(b.dataset.copiar, modo)) })]);
       toast("Imagem copiada. É só colar (Ctrl+V) no WhatsApp.");
-    } catch { baixa(await blobDe(canvasPivot(b.dataset.copiar)), nomeImg(b.dataset.copiar)); toast("Seu navegador não permitiu copiar; a imagem foi baixada."); }
+    } catch { baixa(await blobDe(canvasPivot(b.dataset.copiar, modo)), nome(b.dataset.copiar)); toast("Seu navegador não permitiu copiar; a imagem foi baixada."); }
   }
-});
+};
+$("#pivots").addEventListener("click", cliquePivot);
+$("#pivots-wms").addEventListener("click", cliquePivot);
 $("#btn-png-todos").onclick = async () => {
   for (const c of S.dash.regras.ordem_canais.filter((c) => S.filtros.canal === "TODOS" || c === S.filtros.canal)) {
     baixa(await blobDe(canvasPivot(c)), nomeImg(c)); await new Promise((r) => setTimeout(r, 350));
@@ -708,18 +772,54 @@ function renderTransp() {
   }));
   const lista = [...por].map(([nome, v]) => ({ nome, ...v })).sort((a, b) => b.aguard - a.aguard || b.exp7 - a.exp7);
   const comFila = lista.filter((l) => l.aguard > 0);
-  barrasH($("#g-transp"), { cats: comFila.map((l) => l.nome), series: [{ nome: "Aguardando coleta", cor: "var(--a2)", valores: comFila.map((l) => l.aguard) }], unidade: "Aguardando coleta" });
+  barrasH($("#g-transp"), { cats: comFila.map((l) => l.nome), series: [{ nome: "Aguardando coleta", cor: "var(--a2)", valores: comFila.map((l) => l.aguard) }], unidade: "Aguardando coleta",
+    aoClicar: (nome) => abrePedidosDe(nome, "5. Faturado") });
   const maxA = Math.max(1, ...lista.map((l) => l.aguard));
   $("#t-transp").innerHTML = `<div class="tabela-wrap"><table class="t"><thead><tr>
     <th>Transportadora</th><th class="num">Aguardando coleta</th><th class="num">Volumes</th><th class="num">Espera média</th><th class="num">Maior espera</th>
     <th class="num">Expedidos 7d</th><th class="num">Volumes 7d</th><th class="num">Faturado → expedido (mediana)</th></tr></thead><tbody>
-    ${lista.map((l) => `<tr><td>${esc(l.nome)}</td>
+    ${lista.map((l) => `<tr class="clicavel" tabindex="0" data-transp="${esc(l.nome)}" title="Ver os pedidos em aberto desta transportadora"><td>${esc(l.nome)}</td>
       <td class="num"><div class="barra-cel"><span>${fmt(l.aguard)}</span><i style="width:${(l.aguard / maxA) * 80}px"></i></div></td>
       <td class="num">${fmt(l.vol)}</td><td class="num">${fmtHoras(l.espMed)}</td>
       <td class="num">${l.aguard ? statusEspera(l.espMax) : "–"}</td>
       <td class="num">${fmt(l.exp7)}</td><td class="num">${fmt(l.vol7)}</td><td class="num">${fmtHoras(l.med)}</td></tr>`).join("")}
     </tbody></table></div>`;
+  renderTmix();
 }
+// Transportadora × canal/centro: todos os pedidos da base; clique abre os pedidos em aberto
+function renderTmix() {
+  const rows = filtra(T.tmix);
+  if (!T.tmix.length) { $("#t-tmix").innerHTML = `<div class="vazio">Disponível a partir da próxima base publicada.</div>`; return; }
+  const chave = (r) => `${r.Canal}|${r.Centro}`;
+  const colunas = [...new Set(rows.map(chave))].sort((a, b) => {
+    const [ca, xa] = a.split("|"), [cb, xb] = b.split("|"), o = S.dash.regras.ordem_canais;
+    return o.indexOf(ca) - o.indexOf(cb) || xa.localeCompare(xb);
+  });
+  const transps = [...new Set(rows.map((r) => r.Transportadora || "(sem transportadora)"))];
+  const val = (t, k, campo) => soma(rows.filter((r) => (r.Transportadora || "(sem transportadora)") === t && chave(r) === k), campo);
+  const totT = Object.fromEntries(transps.map((t) => [t, soma(rows.filter((r) => (r.Transportadora || "(sem transportadora)") === t), "pedidos")]));
+  transps.sort((a, b) => totT[b] - totT[a]);
+  const totK = Object.fromEntries(colunas.map((k) => [k, soma(rows.filter((r) => chave(r) === k), "pedidos")]));
+  $("#tmix-sub").textContent = `Pedidos desta base por canal e centro (o número menor é quantos ainda estão em aberto). O canal vem do depósito; o mesmo centro pode atender mais de um canal. Fatias abaixo de 1% da coluna ficam destacadas para conferência.`;
+  $("#t-tmix").innerHTML = `<div class="tabela-wrap"><table class="t tmix"><thead><tr><th>Transportadora</th>${colunas.map((k) => { const [c, x] = k.split("|");
+    return `<th class="num"><small>${esc(NOME_CANAL[c] || c)}</small>${esc(x)}</th>`; }).join("")}<th class="num">Total</th></tr></thead><tbody>
+    ${transps.map((t) => `<tr><td>${esc(t)}</td>${colunas.map((k) => { const v = val(t, k, "pedidos"), ab = val(t, k, "abertos");
+      if (!v) return `<td class="num zero">–</td>`;
+      const pct = totK[k] ? v / totK[k] : 0, [c, x] = k.split("|");
+      return `<td class="num ${pct < 0.01 ? "raro" : ""}" ${ab ? `data-t="${esc(t)}" data-c="${c}" data-x="${esc(x)}" tabindex="0" role="button"` : ""}
+        title="${esc(t)} · ${esc(NOME_CANAL[c] || c)} ${esc(x)}: ${fmt(v)} pedidos (${nf1.format(pct * 100)}% da coluna), ${fmt(ab)} em aberto">${fmt(v)}${ab ? `<small>${fmt(ab)}</small>` : ""}</td>`; }).join("")}
+      <td class="num tot">${fmt(totT[t])}</td></tr>`).join("")}</tbody></table></div>`;
+}
+function abrePedidosDe(transp, etapa = "TODOS", canal = null, centro = null) {
+  if (canal) S.filtros = { canal, centro: centro || "TODOS", deposito: "TODOS" };
+  Object.assign(S.ped, { busca: "", status: etapa, prazo: "TODOS", mud: "TODOS", transp, pag: 0 });
+  $("#ped-busca").value = "";
+  montaFiltros();
+  $('.abas button[data-aba="pedidos"]').click();
+}
+$("#t-transp").addEventListener("click", (e) => { const tr = e.target.closest("tr[data-transp]"); if (tr) abrePedidosDe(tr.dataset.transp); });
+$("#t-transp").addEventListener("keydown", (e) => { const tr = e.target.closest("tr[data-transp]"); if (tr && e.key === "Enter") abrePedidosDe(tr.dataset.transp); });
+$("#t-tmix").addEventListener("click", (e) => { const td = e.target.closest("td[data-t]"); if (td) abrePedidosDe(td.dataset.t, "TODOS", td.dataset.c, td.dataset.x); });
 function statusEspera(h) {
   const [cor, rot] = h > 48 ? ["var(--critical)", "crítico"] : h > 24 ? ["var(--serious)", "atenção"] : ["var(--good)", "ok"];
   return `<span class="pill" title="${rot}"><i style="background:${cor}"></i>${fmtHoras(h)}</span>`;
@@ -739,6 +839,7 @@ function pedidosFiltrados() {
     (f.status === "TODOS" || p["Status Cockpit"] === f.status) &&
     (f.prazo === "TODOS" || p["Situação prazo"] === f.prazo) &&
     (f.mud === "TODOS" || p["Mudança"] === f.mud) &&
+    (f.transp === "TODOS" || (p.Transportadora || "(sem transportadora)") === f.transp) &&
     (!q || [p["Pedido de Venda"], p["Nota Fiscal"], p.Onda, p.Carga, p.Transportadora, p["Status WMS"]].some((v) => String(v ?? "").toUpperCase().includes(q))));
   const k = f.ord;
   l.sort((a, b) => (a[k] > b[k] ? 1 : a[k] < b[k] ? -1 : 0) * f.dir);
@@ -747,6 +848,9 @@ function pedidosFiltrados() {
 function renderPedidos() {
   if (!S.dash.pedidos_abertos) { $("#t-pedidos").innerHTML = `<div class="vazio">Lista de pedidos desativada na configuração de privacidade.</div>`; return; }
   const st = S.dash.regras.status_no_acompanhamento, fx = S.dash.regras.faixas_aging_horas;
+  const transps = [...new Set(filtra(T.pedidos).map((p) => p.Transportadora || "(sem transportadora)"))].sort();
+  if (S.ped.transp !== "TODOS" && !transps.includes(S.ped.transp)) transps.unshift(S.ped.transp);
+  $("#ped-transp").innerHTML = `<option value="TODOS">Todas as transportadoras</option>` + transps.map((t) => `<option ${t === S.ped.transp ? "selected" : ""}>${esc(t)}</option>`).join("");
   $("#ped-status").innerHTML = `<option value="TODOS">Todas as etapas</option>` + st.map((s) => `<option ${s === S.ped.status ? "selected" : ""}>${s}</option>`).join("");
   const sits = ["Atrasado", "Em risco", "No prazo", "Faturado no prazo", "Faturado fora do prazo"];
   $("#ped-prazo").innerHTML = `<option value="TODOS">Qualquer prazo</option>` + sits.map((r) => `<option ${r === S.ped.prazo ? "selected" : ""}>${r}</option>`).join("");
@@ -937,6 +1041,7 @@ function abrePedido(p) {
 $("#dlg-pedido").addEventListener("click", (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); });
 let tBusca;
 $("#ped-busca").oninput = (e) => { clearTimeout(tBusca); tBusca = setTimeout(() => { S.ped.busca = e.target.value; S.ped.pag = 0; renderPedidos(); }, 180); };
+$("#ped-transp").onchange = (e) => { S.ped.transp = e.target.value; S.ped.pag = 0; renderPedidos(); };
 $("#ped-status").onchange = (e) => { S.ped.status = e.target.value; S.ped.pag = 0; renderPedidos(); };
 $("#ped-prazo").onchange = (e) => { S.ped.prazo = e.target.value; S.ped.pag = 0; renderPedidos(); };
 $("#ped-mud").onchange = (e) => { S.ped.mud = e.target.value; S.ped.pag = 0; renderPedidos(); };
@@ -1007,7 +1112,7 @@ function render() {
   if (!S.dash) return;
   atualizaFrescor();
   $("#f-canal").hidden = S.aba === "transf"; // transferências não têm canal
-  ({ visao: renderVisao, acomp: renderAcomp, transp: renderTransp, pedidos: renderPedidos, transf: renderTransf, qualidade: renderQualidade })[S.aba]();
+  ({ visao: renderVisao, acomp: renderAcomp, wms: renderWms, transp: renderTransp, pedidos: renderPedidos, transf: renderTransf, qualidade: renderQualidade })[S.aba]();
   $("#faixa-local").hidden = S.origem !== "local";
   if (S.origem === "local") $("#faixa-local-texto").textContent = ` Você está vendo ${S.local.nome} (extraída em ${fmtDataHora(S.dash.meta.data_extracao)}). Ela ainda não está publicada para o time.`;
   $("#rodape").innerHTML = `Base: ${esc(S.dash.meta.arquivo)} · período de cadastro ${fmtDataHora(S.dash.meta.periodo_base.inicio)} a ${fmtDataHora(S.dash.meta.periodo_base.fim)} · ${fmt(S.dash.qualidade.linhas_tratadas)} pedidos tratados · regras ${S.dash.meta.versao_regras} · pipeline v${S.dash.meta.versao_pipeline}`;
