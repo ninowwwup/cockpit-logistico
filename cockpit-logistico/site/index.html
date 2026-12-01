@@ -93,6 +93,9 @@
       <button role="tab" data-aba="acomp">
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M9 9v11M15 9v11"/></svg><span>Acompanhamento Geral</span><span class="curto">Dinâmicas</span>
       </button>
+      <button role="tab" data-aba="wms">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h13"/><circle cx="19" cy="12" r="1.6"/></svg><span>Status WMS</span><span class="curto">WMS</span>
+      </button>
       <button role="tab" data-aba="transp">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 6h11v10H2zM13 9h4.5L21 12.5V16h-8"/><circle cx="6.5" cy="17.5" r="1.8"/><circle cx="17" cy="17.5" r="1.8"/></svg><span>Transportadoras</span><span class="curto">Transp.</span>
       </button>
@@ -121,7 +124,8 @@
           <header><h2>O que mudou desde a base anterior</h2><p id="mudou-sub"></p></header>
           <div class="mudou" id="mudou-chips"></div>
           <details class="transicoes">
-            <summary>De onde para onde os pedidos foram</summary>
+            <summary>Para onde foram os pedidos entre as duas bases</summary>
+            <p class="transicoes-ajuda" id="transicoes-ajuda"></p>
             <div id="t-transicoes"></div>
           </details>
         </article>
@@ -168,14 +172,25 @@
       <div id="pivots"></div>
     </section>
 
+    <section class="aba" id="aba-wms" hidden>
+      <div class="acomp-topo">
+        <p>Mesma dinâmica do Acompanhamento Geral, aberta pelos <b>status do Senior WMS</b>: o passo a passo de cada etapa, sem expedidos e cancelados. O número acima de cada coluna é a etapa do Cockpit a que o status pertence.</p>
+      </div>
+      <div id="pivots-wms"></div>
+    </section>
+
     <section class="aba" id="aba-transp" hidden>
       <article class="cartao">
-        <header><h2>Faturado aguardando coleta</h2><p>Por transportadora, com tempo de espera desde o faturamento</p></header>
+        <header><h2>Faturado aguardando coleta</h2><p>Por transportadora · clique numa barra para ver os pedidos</p></header>
         <div class="grafico" id="g-transp"></div>
       </article>
       <article class="cartao">
-        <header><h2>Desempenho por transportadora</h2><p>Aguardando coleta agora e expedições dos últimos 7 dias</p></header>
+        <header><h2>Desempenho por transportadora</h2><p>Aguardando coleta agora e expedições dos últimos 7 dias · clique numa linha para ver os pedidos</p></header>
         <div id="t-transp"></div>
+      </article>
+      <article class="cartao">
+        <header><h2>Onde cada transportadora atua</h2><p id="tmix-sub">Pedidos da base por canal e centro. O canal vem do depósito; um mesmo centro atende mais de um canal.</p></header>
+        <div id="t-tmix"></div>
       </article>
     </section>
 
@@ -188,6 +203,7 @@
             <select id="ped-status" aria-label="Etapa"></select>
             <select id="ped-prazo" aria-label="Situação do prazo"></select>
             <select id="ped-mud" aria-label="Mudança desde a base anterior" hidden></select>
+            <select id="ped-transp" aria-label="Transportadora"></select>
             <button class="btn so-desktop" id="ped-csv">Exportar CSV</button>
           </div>
         </header>
