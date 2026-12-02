@@ -9,6 +9,9 @@ const S = {
   aba: "visao",
   local: null,            // { arquivo: File, csv: string, nome }
   publicadoExtracao: null,
+  cub: null,              // cubagem.json (publicado ou importado)
+  cubLocal: null,         // { arquivo: File, anon, nomeAnon } quando a cubagem importada ainda não foi publicada
+  sub: "desempenho",      // sub-aba de Transportadoras
   ped: { busca: "", status: "TODOS", prazo: "TODOS", mud: "TODOS", transp: "TODOS", wms: "TODOS", corte: false, ord: "idade", dir: -1, pag: 0 },
 };
 const $ = (s, el = document) => el.querySelector(s);
@@ -140,6 +143,23 @@ function prepara(dash) {
   montaFiltros();
 }
 
+// Cubagem (m³): arquivo à parte, importado ~1x por dia. Não existir não é erro e não entra no alarme de atualização.
+async function buscaCubagem() {
+  try { const r = await fetch("data/cubagem.json", { cache: "no-store" }); return r.ok ? await r.json() : null; } catch { return null; }
+}
+async function atualizaCubPublicada() {
+  if (S.origem !== "publicado" || S.cubLocal || !S.dash) return;
+  const c = await buscaCubagem();
+  if (!c || (S.cub && c.meta.processado_em === S.cub.meta.processado_em)) return;
+  // só troca em silêncio se for coerente com a base na tela (mesma principal) ou uma cubagem nova
+  if ((c.meta.principal && c.meta.principal.data_extracao === S.dash.meta.data_extracao) || !S.cub || c.meta.data_extracao !== S.cub.meta.data_extracao) { S.cub = c; render(); }
+}
+function atualizaSeloCub() {
+  const el = $("#cub-selo");
+  el.hidden = !S.cub;
+  if (S.cub) el.textContent = `Cubagem: extraída ${fmtDataHora(S.cub.meta.data_extracao)}${S.cubLocal ? " (local)" : ""}`;
+}
+
 async function carregaPublicado(silencioso = false) {
   try {
     const [r1, r2] = await Promise.all([
@@ -153,7 +173,8 @@ async function carregaPublicado(silencioso = false) {
     S.historico = r2.ok ? await r2.json() : [];
     S.publicadoExtracao = dash.meta.data_extracao;
     if (silencioso) return dash;
-    S.origem = "publicado"; S.local = null;
+    S.origem = "publicado"; S.local = null; S.cubLocal = null;
+    S.cub = await buscaCubagem();
     prepara(dash);
     render();
   } catch (e) {
@@ -792,17 +813,21 @@ async function copiaTabela(canal, modo) {
   const cab = ["DATA", ...p.st, "Total Geral"];
   const linhas = p.linhas.map((l) => [dataBR(l.d), ...l.v.map((v) => (v ? String(v) : "")), String(l.v.reduce((a, b) => a + b, 0))]);
   const tot = ["Total Geral", ...p.totCol.map(String), String(p.total)];
-  const todas = [cab, ...linhas, tot];
+  await copiaMatriz([cab, ...linhas, tot], `${canal}${modo === "wms" ? " · status WMS" : ""} · base ${fmtDataHora(S.dash.meta.data_extracao)}`,
+    `Tabela de ${NOME_CANAL[canal] || canal} copiada. Cole no Excel (Ctrl+V).`, `dinamica-${canal.toLowerCase()}.csv`);
+}
+// copia uma matriz (1ª linha = cabeçalho, última = total) como TSV + HTML; sem permissão, baixa em CSV
+async function copiaMatriz(todas, legendaTab, msgOk, nomeCsv) {
   const tsv = todas.map((r) => r.join("\t")).join("\r\n");
-  const html = `<table><caption>${esc(canal)}${modo === "wms" ? " · status WMS" : ""} · base ${esc(fmtDataHora(S.dash.meta.data_extracao))}</caption>${todas.map((r, i) =>
+  const html = `<table><caption>${esc(legendaTab)}</caption>${todas.map((r, i) =>
     `<tr>${r.map((c, j) => (i === 0 || i === todas.length - 1 ? `<th>${esc(c)}</th>` : j ? `<td>${esc(c)}</td>` : `<td>${esc(c)}</td>`)).join("")}</tr>`).join("")}</table>`;
   try {
     if (window.ClipboardItem) await navigator.clipboard.write([new ClipboardItem({ "text/plain": new Blob([tsv], { type: "text/plain" }), "text/html": new Blob([html], { type: "text/html" }) })]);
     else await navigator.clipboard.writeText(tsv);
-    toast(`Tabela de ${NOME_CANAL[canal] || canal} copiada. Cole no Excel (Ctrl+V).`);
+    toast(msgOk);
   } catch {
     try { await navigator.clipboard.writeText(tsv); toast("Tabela copiada. Cole no Excel (Ctrl+V)."); }
-    catch { baixa(new Blob(["\ufeff" + todas.map((r) => r.join(";")).join("\r\n")], { type: "text/csv" }), `dinamica-${canal.toLowerCase()}.csv`); toast("Seu navegador não permitiu copiar; a tabela foi baixada em CSV."); }
+    catch { baixa(new Blob(["\ufeff" + todas.map((r) => r.join(";")).join("\r\n")], { type: "text/csv" }), nomeCsv); toast("Seu navegador não permitiu copiar; a tabela foi baixada em CSV."); }
   }
 }
 
@@ -880,6 +905,10 @@ $("#btn-msg").onclick = async () => {
 
 // ============================================================ TRANSPORTADORAS
 function renderTransp() {
+  $$("#transp-sub button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.sub === S.sub));
+  $("#transp-desempenho").hidden = S.sub !== "desempenho";
+  $("#transp-cubagem").hidden = S.sub !== "cubagem";
+  if (S.sub === "cubagem") return renderCubagem();
   const rows = filtra(T.transp);
   const por = agrupa(rows, (r) => r.Transportadora || "(sem transportadora)", (g) => ({
     aguard: soma(g, "aguardando_coleta"), vol: soma(g, "volumes"),
@@ -942,6 +971,97 @@ function statusEspera(h) {
   const [cor, rot] = h > 48 ? ["var(--critical)", "crítico"] : h > 24 ? ["var(--serious)", "atenção"] : ["var(--good)", "ok"];
   return `<span class="pill" title="${rot}"><i style="background:${cor}"></i>${fmtHoras(h)}</span>`;
 }
+
+// ============================================================ CUBAGEM POR TRANSPORTADORA (m³)
+// Duas visões: "cruzado" (m³ dos pedidos em aberto da base principal, por transportadora e etapa) e
+// "bruto" (soma direta do arquivo de cubagem, igual à tabela que o time monta à mão).
+const CUB = { modo: "cruzado", status: "TODOS", ord: "m3", dir: -1, copia: null };
+const fmtM3 = (v) => {
+  const d = S.cub?.meta.casas_decimais ?? 3;
+  return v == null || isNaN(v) ? "–" : v.toLocaleString("pt-BR", { minimumFractionDigits: d, maximumFractionDigits: d });
+};
+function dadosCub() {
+  const c = S.cub;
+  let l;
+  if (CUB.modo === "bruto") l = objs(c.bruto).map((r) => ({ nome: r.Transportadora, ped: r.linhas, sem: null, m3: r.m3 }));
+  else {
+    if (!c.cruzado) return null;
+    const rows = filtra(objs(c.cruzado)).filter((r) => CUB.status === "TODOS" || r["Status Cockpit"] === CUB.status);
+    l = [...agrupa(rows, (r) => r.Transportadora, (g) => ({ ped: soma(g, "pedidos"), sem: soma(g, "pedidos") - soma(g, "com_cubagem"), m3: soma(g, "m3") }))]
+      .map(([nome, v]) => ({ nome, ...v }));
+  }
+  const k = CUB.ord;
+  l.sort((a, b) => (k === "nome" ? a.nome.localeCompare(b.nome, "pt-BR") : (a[k] ?? -1) - (b[k] ?? -1)) * CUB.dir || a.nome.localeCompare(b.nome, "pt-BR"));
+  return { l, ped: soma(l, "ped"), sem: CUB.modo === "bruto" ? null : soma(l, "sem"), m3: soma(l, "m3") };
+}
+function renderCubagem() {
+  const c = S.cub, cont = $("#t-cub");
+  $("#cub-ctrl").hidden = !c;
+  if (!c) {
+    $("#cub-sub").textContent = "";
+    $("#cub-cobertura").innerHTML = "";
+    CUB.copia = null;
+    cont.innerHTML = `<div class="vazio">Ainda não há base de cubagem.<br>Importe a exportação <b>Acompanhamento Saída por Nota Fiscal</b> do Senior WMS${MODO_CONSULTA() ? " (peça a quem atualiza o painel no computador)" : " com <b>Importar base</b> ou arrastando o arquivo"}. Ela é reconhecida pela coluna <b>Cubagem (m³)</b> e basta ser importada cerca de 1 vez por dia.</div>`;
+    return;
+  }
+  const m = c.meta, cruz = CUB.modo === "cruzado";
+  $$("#cub-modo button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.modo === CUB.modo));
+  const st = S.dash.regras.status_no_acompanhamento;
+  if (!st.includes(CUB.status)) CUB.status = "TODOS";
+  $("#cub-status").hidden = !cruz;
+  $("#cub-status").innerHTML = `<option value="TODOS">Todas as etapas (1 a 5)</option>` + st.map((x) => `<option ${x === CUB.status ? "selected" : ""}>${esc(x)}</option>`).join("");
+  $("#cub-sub").textContent = `Cubagem extraída em ${fmtDataHora(m.data_extracao)}${m.principal ? ` · cruzada com a base principal de ${fmtDataHora(m.principal.data_extracao)}` : ""}`;
+
+  const notas = [];
+  const d = dadosCub();
+  if (cruz && d) {
+    const cob = c.cobertura, rows = filtra(objs(c.cruzado)).filter((r) => CUB.status === "TODOS" || r["Status Cockpit"] === CUB.status);
+    const n = soma(rows, "pedidos"), ok = soma(rows, "com_cubagem"), pct = n ? ok / n : null;
+    const baixa = pct != null && pct < (m.cobertura_minima_pct ?? 0.9);
+    notas.push(`<span class="${baixa || n - ok ? "aviso" : ""}"><b>${fmt(ok)}</b> de <b>${fmt(n)}</b> pedidos em aberto têm cubagem${pct != null ? ` (${fmtPct(pct)})` : ""}.${n - ok ? ` Os outros <b>${fmt(n - ok)}</b> não estão na base de cubagem: o total em m³ está incompleto.` : ""}</span>`);
+    if (cob) {
+      const sp = cob.cubagem_sem_pedido;
+      notas.push(`Na outra ponta, ${fmt(sp.linhas)} notas da cubagem (${fmtM3(sp.m3)} m³) não têm pedido em aberto na base principal (já expedidas, canceladas, de outro depósito ou chegaram depois dela); não entram na tabela.${cob.via_nota_fiscal ? ` ${fmt(cob.via_nota_fiscal)} pedidos casaram pela nota fiscal.` : ""}`);
+    }
+    notas.push("Pedido e transporte vêm da base principal; transferências (O PROPRIO) ficam de fora.");
+  } else if (cruz) {
+    notas.push(`<span class="aviso">Cruzamento indisponível: a base principal ainda não foi publicada com a lista de pedidos em aberto. Use “Base completa”.</span>`);
+  } else {
+    notas.push(`Soma direta do arquivo de cubagem (<b>${fmt(c.bruto_total.linhas)}</b> notas, <b>${fmtM3(c.bruto_total.m3)}</b> m³), igual à tabela feita à mão: inclui tudo o que está no arquivo, até O PROPRIO e notas já faturadas. Os filtros de canal, centro e etapa não se aplicam.`);
+  }
+  if (m.principal && m.aviso_defasagem_horas) {
+    const h = (dtBR(m.data_extracao) - dtBR(m.principal.data_extracao)) / 3600e3;
+    if (Math.abs(h) > m.aviso_defasagem_horas) notas.push(`<span class="aviso">A cubagem foi extraída ${fmtHoras(Math.abs(h))} ${h < 0 ? "antes" : "depois"} da base principal usada no cruzamento; a cobertura tende a cair.</span>`);
+  }
+  if (c.qualidade && c.qualidade.cubagem_ilegivel) notas.push(`<span class="aviso">${fmt(c.qualidade.cubagem_ilegivel)} valores de cubagem não puderam ser lidos e foram contados como zero.</span>`);
+  $("#cub-cobertura").innerHTML = notas.map((x) => `<div>${x}</div>`).join("");
+
+  if (!d) { CUB.copia = null; cont.innerHTML = `<div class="vazio">Sem dados para cruzar.</div>`; return; }
+  const seta = (k) => (CUB.ord === k ? (CUB.dir > 0 ? " ▲" : " ▼") : "");
+  const col2 = cruz ? "Pedidos" : "NFs";
+  cont.innerHTML = `<div class="tabela-wrap"><table class="t cub"><thead><tr>
+    <th data-ord="nome">Transportadora${seta("nome")}</th><th class="num" data-ord="ped">${col2}${seta("ped")}</th>${cruz ? `<th class="num" data-ord="sem" title="Pedidos em aberto sem cubagem na base">Sem cubagem${seta("sem")}</th>` : ""}<th class="num" data-ord="m3">Cubagem m³${seta("m3")}</th></tr></thead><tbody>
+    ${d.l.map((r) => `<tr ${cruz ? `class="clicavel" tabindex="0" data-transp="${esc(r.nome)}" title="Ver os pedidos desta transportadora"` : ""}><td>${esc(r.nome)}</td><td class="num">${fmt(r.ped)}</td>${cruz ? `<td class="num ${r.sem ? "" : "zero"}">${r.sem ? fmt(r.sem) : "–"}</td>` : ""}<td class="num m3">${fmtM3(r.m3)}</td></tr>`).join("")
+      || `<tr><td colspan="4" class="vazio">Nenhum pedido em aberto neste filtro</td></tr>`}
+    <tr class="tot"><td>Total Geral</td><td class="num">${fmt(d.ped)}</td>${cruz ? `<td class="num">${d.sem ? fmt(d.sem) : "–"}</td>` : ""}<td class="num m3">${fmtM3(d.m3)}</td></tr>
+    </tbody></table></div>`;
+  CUB.copia = [["Transportadora", col2, "Cubagem m³"], ...d.l.map((r) => [r.nome, String(r.ped), fmtM3(r.m3)]), ["Total Geral", String(d.ped), fmtM3(d.m3)]];
+}
+$("#transp-sub").onclick = (e) => { const b = e.target.closest("button[data-sub]"); if (b) { S.sub = b.dataset.sub; renderTransp(); } };
+$("#cub-modo").onclick = (e) => { const b = e.target.closest("button[data-modo]"); if (b) { CUB.modo = b.dataset.modo; renderCubagem(); } };
+$("#cub-status").onchange = (e) => { CUB.status = e.target.value; renderCubagem(); };
+$("#cub-copiar").onclick = () => {
+  if (!CUB.copia) return toast("Não há tabela de cubagem para copiar.");
+  const cruz = CUB.modo === "cruzado";
+  copiaMatriz(CUB.copia, `Cubagem por transportadora · ${cruz ? "pedidos em aberto" : "base completa"} · cubagem extraída em ${fmtDataHora(S.cub.meta.data_extracao)}`,
+    "Tabela de cubagem copiada. Cole no WhatsApp, no e-mail ou no Excel.", "cubagem-por-transportadora.csv");
+};
+$("#t-cub").addEventListener("click", (e) => {
+  const th = e.target.closest("th[data-ord]");
+  if (th) { const k = th.dataset.ord; CUB.dir = CUB.ord === k ? -CUB.dir : (k === "nome" ? 1 : -1); CUB.ord = k; renderCubagem(); return; }
+  const tr = e.target.closest("tr[data-transp]"); if (tr) abrePedidosDe(tr.dataset.transp);
+});
+$("#t-cub").addEventListener("keydown", (e) => { const tr = e.target.closest("tr[data-transp]"); if (tr && e.key === "Enter") abrePedidosDe(tr.dataset.transp); });
 
 // ============================================================ PEDIDOS EM ABERTO
 const COLS_PED = [
@@ -1045,6 +1165,7 @@ function renderTransf() {
     kpi({ rotulo: "Mais antiga não faturada", valor: op.length ? fmtHoras(velha) : "–", det: "desde o cadastro" }),
     kpi({ rotulo: "Total na base", valor: fmt(todas.length), det: (() => { const r = todas.filter((t) => t.Tipo === "Retirada pelo cliente").length;
       return r ? `${fmt(todas.length - r)} transferências · ${fmt(r)} retiradas pelo cliente` : "transportadora O PROPRIO"; })() }),
+    kpi({ rotulo: "Volumes das transferências", valor: fmt(soma(todas, "Qtde Volume")), det: `soma da coluna Vol. · ${fmt(soma(abertas, "Qtde Volume"))} em aberto` }),
   ].join("");
   barrasH($("#g-tf-etapas"), { cats: st, series: [{ nome: "Transferências", cor: "var(--brand)", valores: st.map((s) => abertas.filter((t) => t["Status Cockpit"] === s).length) }] });
   const origens = [...new Set(todas.map((t) => `${t.Centro} / ${t["Depósito"]}`))].sort();
@@ -1236,8 +1357,12 @@ function render() {
   atualizaFrescor();
   $("#f-canal").hidden = S.aba === "transf"; // transferências não têm canal
   ({ visao: renderVisao, acomp: renderAcomp, wms: renderWms, transp: renderTransp, pedidos: renderPedidos, transf: renderTransf, qualidade: renderQualidade })[S.aba]();
-  $("#faixa-local").hidden = S.origem !== "local";
-  if (S.origem === "local") $("#faixa-local-texto").textContent = ` Você está vendo ${S.local.nome} (extraída em ${fmtDataHora(S.dash.meta.data_extracao)}). Ela ainda não está publicada para o time.`;
+  const locais = [];
+  if (S.origem === "local") locais.push(`${S.local.nome} (extraída em ${fmtDataHora(S.dash.meta.data_extracao)})`);
+  if (S.cubLocal && S.cub) locais.push(`a cubagem ${S.cubLocal.arquivo.name} (extraída em ${fmtDataHora(S.cub.meta.data_extracao)})`);
+  $("#faixa-local").hidden = !locais.length;
+  if (locais.length) $("#faixa-local-texto").textContent = ` Você está vendo ${locais.join(" e ")}. Ainda não ${locais.length > 1 ? "estão publicadas" : "está publicada"} para o time.`;
+  atualizaSeloCub();
   $("#rodape").innerHTML = `Base: ${esc(S.dash.meta.arquivo)} · período de cadastro ${fmtDataHora(S.dash.meta.periodo_base.inicio)} a ${fmtDataHora(S.dash.meta.periodo_base.fim)} · ${fmt(S.dash.qualidade.linhas_tratadas)} pedidos tratados · regras ${S.dash.meta.versao_regras} · pipeline v${S.dash.meta.versao_pipeline}`;
 }
 let tResize;
@@ -1298,13 +1423,27 @@ function importar(arquivo) {
     if (m.tipo === "erro") { $("#progresso").hidden = true; toast(`Não foi possível processar: ${m.msg}`); console.error(m.msg); }
     if (m.tipo === "ok") {
       $("#progresso").hidden = true;
+      if (m.kind === "cubagem") {
+        S.cub = JSON.parse(m.cub);
+        S.cubLocal = { arquivo, anon: m.anon, nomeAnon: m.nomeAnon };
+        if (!S.dash) return toast("Cubagem lida. Importe também a base do Acompanhamento Geral para ver o cruzamento.");
+        S.sub = "cubagem"; CUB.modo = "cruzado";
+        $('.abas button[data-aba="transp"]').click();   // mostra a cubagem na hora (a aba renderiza)
+        render();
+        toast(`Cubagem ${arquivo.name} processada em ${nf1.format(m.segundos)} s.`);
+        return;
+      }
       S.origem = "local"; S.local = { arquivo, csv: m.csv, nome: arquivo.name, anon: m.anon, nomeAnon: m.nomeAnon };
+      if (m.cub) S.cub = JSON.parse(m.cub);              // a cubagem que já estava na tela foi cruzada com esta base
       prepara(JSON.parse(m.dash));
       render();
       toast(`Base ${arquivo.name} processada em ${nf1.format(m.segundos)} s.`);
     }
   };
-  arquivo.arrayBuffer().then((buf) => worker.postMessage({ nome: arquivo.name, buf }, [buf]));
+  // a base principal na tela segue junto: a cubagem importada é cruzada com ela; e vice-versa
+  const dash = S.dash ? JSON.stringify({ meta: S.dash.meta, pedidos_abertos: S.dash.pedidos_abertos, transferencias: S.dash.transferencias }) : null;
+  const cub = S.cub ? JSON.stringify(S.cub) : null;
+  arquivo.arrayBuffer().then((buf) => worker.postMessage({ nome: arquivo.name, buf, dash, cub }, [buf]));
 }
 $("#arquivo").onchange = (e) => { importar(e.target.files[0]); e.target.value = ""; };
 let arrasto = 0;
@@ -1321,12 +1460,35 @@ function repoPadrao() {
   if (m) { const seg = location.pathname.split("/").filter(Boolean)[0]; return `${m[1]}/${seg || `${m[1]}.github.io`}`; }
   return "";
 }
+function envios() {
+  const l = [];
+  if (S.origem === "local") l.push({ bytes: S.local.anon, nome: S.local.nomeAnon, msg: `Nova base WMS: ${S.local.arquivo.name} (extraída ${fmtDataHora(S.dash.meta.data_extracao)})`, rot: `base do Acompanhamento Geral ${S.local.arquivo.name}` });
+  if (S.cubLocal && S.cub) l.push({ bytes: S.cubLocal.anon, nome: S.cubLocal.nomeAnon, msg: `Nova base de cubagem: ${S.cubLocal.arquivo.name} (extraída ${fmtDataHora(S.cub.meta.data_extracao)})`, rot: `cubagem ${S.cubLocal.arquivo.name}` });
+  return l;
+}
 $("#btn-publicar").onclick = () => {
   $("#pub-repo").value = repoPadrao();
   try { $("#pub-token").value = localStorage.getItem("cockpit-token") || ""; $("#pub-lembrar").checked = !!$("#pub-token").value; } catch {}
   $("#pub-erro").hidden = true;
+  $("#pub-resumo").textContent = `Será enviado: ${envios().map((x) => x.rot).join(" e ")}.`;
   $("#dlg-publicar").showModal();
 };
+// envia uma base crua (já sem dados pessoais) para data/entrada/ do repositório
+async function enviaAoGitHub(repo, token, { bytes, nome, msg }) {
+  const gz = await new Response(new Blob([bytes]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer();
+  const b64 = b64DeBuffer(gz);
+  const caminho = `data/entrada/${nome.replace(/[^\w.\-]/g, "_")}.gz`;
+  const api = `https://api.github.com/repos/${repo}/contents/${caminho}`;
+  const h = { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" };
+  let sha;
+  const ex = await fetch(api, { headers: h });
+  if (ex.ok) sha = (await ex.json()).sha;
+  const r = await fetch(api, { method: "PUT", headers: h, body: JSON.stringify({ message: msg, content: b64, sha }) });
+  if (!r.ok) {
+    const erro = r.status === 401 ? "Token inválido ou expirado." : r.status === 403 || r.status === 404 ? "O token não tem acesso de escrita a este repositório." : `GitHub respondeu ${r.status}.`;
+    throw new Error(erro);
+  }
+}
 $("#form-publicar").addEventListener("submit", async (e) => {
   if (e.submitter?.value !== "ok") return;
   e.preventDefault();
@@ -1337,24 +1499,13 @@ $("#form-publicar").addEventListener("submit", async (e) => {
       localStorage.setItem("cockpit-repo", repo);
       if ($("#pub-lembrar").checked) localStorage.setItem("cockpit-token", token); else localStorage.removeItem("cockpit-token");
     } catch {}
-    // envia a base crua com a coluna Destinatário esvaziada (repositório público)
-    const gz = await new Response(new Blob([S.local.anon]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer();
-    const b64 = b64DeBuffer(gz);
-    const caminho = `data/entrada/${S.local.nomeAnon.replace(/[^\w.\-]/g, "_")}.gz`;
-    const api = `https://api.github.com/repos/${repo}/contents/${caminho}`;
-    const h = { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" };
-    let sha;
-    const ex = await fetch(api, { headers: h });
-    if (ex.ok) sha = (await ex.json()).sha;
-    const r = await fetch(api, { method: "PUT", headers: h, body: JSON.stringify({
-      message: `Nova base WMS: ${S.local.arquivo.name} (extraída ${fmtDataHora(S.dash.meta.data_extracao)})`, content: b64, sha }) });
-    if (!r.ok) {
-      const msg = r.status === 401 ? "Token inválido ou expirado." : r.status === 403 || r.status === 404 ? "O token não tem acesso de escrita a este repositório." : `GitHub respondeu ${r.status}.`;
-      throw new Error(msg);
-    }
+    const lista = envios();
+    const extMain = S.origem === "local" ? S.dash.meta.data_extracao : null;
+    const extCub = S.cubLocal && S.cub ? S.cub.meta.data_extracao : null;
+    for (const x of lista) await enviaAoGitHub(repo, token, x);   // base crua com os dados pessoais esvaziados (repositório público)
     $("#dlg-publicar").close();
-    toast("Base enviada. O GitHub está processando; o painel atualiza sozinho em 1–2 min.");
-    aguardaPublicacao(S.dash.meta.data_extracao);
+    toast("Enviado. O GitHub está processando; o painel atualiza sozinho em 1–2 min.");
+    aguardaPublicacao(extMain, extCub);
   } catch (err) {
     $("#pub-erro").textContent = err.message; $("#pub-erro").hidden = false;
   } finally { btn.disabled = false; btn.textContent = "Enviar base"; }
@@ -1364,14 +1515,15 @@ function b64DeBuffer(buf) {
   for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000));
   return btoa(s);
 }
-function aguardaPublicacao(extracao) {
+function aguardaPublicacao(extMain, extCub) {
   let n = 0;
   const t = setInterval(async () => {
     if (++n > 40) return clearInterval(t);
-    const d = await carregaPublicado(true);
-    if (d && d.meta.data_extracao >= extracao) {
+    const d = extMain ? await carregaPublicado(true) : null;
+    const c = extCub ? await buscaCubagem() : null;
+    if ((!extMain || (d && d.meta.data_extracao >= extMain)) && (!extCub || (c && c.meta.data_extracao >= extCub))) {
       clearInterval(t);
-      toast("Base publicada para o time ✔", { rot: "Ver versão publicada", fn: () => carregaPublicado() });
+      toast("Publicado para o time ✔", { rot: "Ver versão publicada", fn: () => carregaPublicado() });
     }
   }, 15000);
 }
@@ -1382,6 +1534,7 @@ setInterval(async () => {
   const d = await carregaPublicado(true);
   if (d && S.dash && d.meta.data_extracao > S.dash.meta.data_extracao)
     toast(`Nova base disponível (${fmtDataHora(d.meta.data_extracao)}).`, { rot: "Atualizar", fn: () => carregaPublicado() });
+  else atualizaCubPublicada();
 }, 180000);
 setInterval(atualizaFrescor, 30000);
 
@@ -1402,7 +1555,7 @@ aplicaModo();
 $("#frescor").onclick = async () => {
   const f = $("#frescor"); f.classList.add("girando");
   const d = await carregaPublicado(true);
-  if (d && S.origem === "publicado") { prepara(d); render(); }
+  if (d && S.origem === "publicado") { if (!S.cubLocal) S.cub = await buscaCubagem(); prepara(d); render(); }
   setTimeout(() => f.classList.remove("girando"), 400);
   toast(d ? `Base de ${fmtDataHora(d.meta.data_extracao)} carregada${S.offline ? " (sem conexão)" : ""}.` : "Não foi possível buscar a base agora.");
 };
@@ -1412,8 +1565,8 @@ document.addEventListener("visibilitychange", async () => {
   if (document.hidden) { saiuEm = Date.now(); return; }
   if (S.origem === "publicado" && Date.now() - saiuEm > 60000) {
     const d = await carregaPublicado(true);
-    if (d && S.dash && d.meta.data_extracao !== S.dash.meta.data_extracao) { prepara(d); render(); toast(`Painel atualizado: base de ${fmtDataHora(d.meta.data_extracao)}.`); }
-    else atualizaFrescor();
+    if (d && S.dash && d.meta.data_extracao !== S.dash.meta.data_extracao) { if (!S.cubLocal) S.cub = await buscaCubagem(); prepara(d); render(); toast(`Painel atualizado: base de ${fmtDataHora(d.meta.data_extracao)}.`); }
+    else { atualizaFrescor(); atualizaCubPublicada(); }
   }
 });
 addEventListener("online", () => carregaPublicado(true).then((d) => { if (d && S.origem === "publicado") { prepara(d); render(); } }));
