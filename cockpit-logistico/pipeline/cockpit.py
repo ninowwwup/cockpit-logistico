@@ -128,13 +128,15 @@ def anonimizar_bruta(conteudo: bytes, nome_arquivo: str = "", coluna: str = "Des
 
 
 # ----------------------------------------------------------------------------- leitura
-def ler_base(conteudo: bytes, nome_arquivo: str = "") -> pd.DataFrame:
+def _ler_tabela(conteudo: bytes, nome_arquivo: str = "", so_cabecalho: bool = False) -> pd.DataFrame:
+    """Lê CSV (; ou ,), .gz ou .xlsx do WMS tudo como texto, com os nomes de coluna limpos."""
+    n = 0 if so_cabecalho else None
     if conteudo[:2] == b"\x1f\x8b":  # gzip
         conteudo = gzip.decompress(conteudo)
         nome_arquivo = re.sub(r"\.gz$", "", nome_arquivo or "", flags=re.I)
 
     if conteudo[:2] == b"PK" or (nome_arquivo or "").lower().endswith((".xlsx", ".xls")):
-        df = pd.read_excel(io.BytesIO(conteudo), dtype=str)
+        df = pd.read_excel(io.BytesIO(conteudo), dtype=str, nrows=n)
     else:
         texto = None
         for enc in ("utf-8-sig", "cp1252", "latin-1"):
@@ -145,9 +147,14 @@ def ler_base(conteudo: bytes, nome_arquivo: str = "") -> pd.DataFrame:
                 continue
         primeira = texto.split("\n", 1)[0]
         sep = ";" if primeira.count(";") > primeira.count(",") else ","
-        df = pd.read_csv(io.StringIO(texto), sep=sep, dtype=str, keep_default_na=True)
+        df = pd.read_csv(io.StringIO(texto), sep=sep, dtype=str, keep_default_na=True, nrows=n)
 
     df.columns = [re.sub(r"\s+", " ", str(c)).strip() for c in df.columns]
+    return df
+
+
+def ler_base(conteudo: bytes, nome_arquivo: str = "") -> pd.DataFrame:
+    df = _ler_tabela(conteudo, nome_arquivo)
     faltando = [c for c in COLUNAS_ESPERADAS if c not in df.columns]
     if faltando:
         raise ValueError(
@@ -155,6 +162,16 @@ def ler_base(conteudo: bytes, nome_arquivo: str = "") -> pd.DataFrame:
             + ", ".join(faltando)
         )
     return df
+
+
+def detectar_tipo(conteudo: bytes, nome_arquivo: str = "") -> str:
+    """'cubagem' (Acompanhamento Saída por Nota Fiscal: tem a coluna 'Cubagem (m³)')
+    ou 'base' (Acompanhamento Geral). Decide só pelo cabeçalho, nunca pelo nome do arquivo."""
+    try:
+        cols = _ler_tabela(conteudo, nome_arquivo, so_cabecalho=True).columns
+    except Exception:
+        return "base"  # deixa o leitor da base principal dar a mensagem de erro
+    return "cubagem" if any(normalizar_texto(c) == "CUBAGEM M3" for c in cols) else "base"
 
 
 # ----------------------------------------------------------------------------- tratamento
@@ -626,3 +643,253 @@ def processar(conteudo: bytes, nome_arquivo: str, regras: dict,
     base, qualidade, data_ext, transf = tratar(bruto, regras, nome_arquivo)
     dash = construir_dashboard(base, qualidade, data_ext, regras, nome_arquivo, anterior, ext_anterior, transf)
     return base, dash
+
+
+# ----------------------------------------------------------------------------- cubagem (Acompanhamento Saída por Nota Fiscal)
+# Segunda base do WMS, importada ~1x por dia. Traz a cubagem (m³) por nota fiscal e é cruzada com os
+# pedidos em aberto da base principal (Acompanhamento Geral) para dizer às transportadoras quantos m³ coletar.
+COL_M3 = "Cubagem (m³)"
+COLUNAS_CUBAGEM = ["Pedido de Venda", "Nota Fiscal", "Transportadora", "Cubagem m³", "Status NF"]
+SEM_TRANSPORTADORA = "(sem transportadora)"
+
+
+def parse_decimal_br(s: pd.Series) -> pd.Series:
+    """'0,045' -> 0.045 · '1.234,567' -> 1234.567 · '12.5' (sem vírgula) -> 12.5 · vazio ou ilegível -> NaN."""
+    t = s.astype("string").str.strip().str.replace(r"\s", "", regex=True)
+    br = t.str.contains(",", na=False)
+    t = t.where(~br, t.str.replace(".", "", regex=False).str.replace(",", ".", regex=False))
+    return pd.to_numeric(t, errors="coerce").astype("float64")
+
+
+def _chave_doc(s: pd.Series) -> pd.Series:
+    """Pedido/NF como chave de cruzamento: sem espaços, sem o '.0' do Excel e sem zeros à esquerda
+    (a base principal traz '0081485974' onde a cubagem traz '81485974')."""
+    t = s.astype("string").str.strip().str.replace(r"\.0+$", "", regex=True).str.lstrip("0")
+    return t.where(t.notna() & (t != ""), pd.NA)
+
+
+def ler_cubagem(conteudo: bytes, nome_arquivo: str = "") -> pd.DataFrame:
+    df = _ler_tabela(conteudo, nome_arquivo)
+    col = next((c for c in df.columns if normalizar_texto(c) == "CUBAGEM M3"), None)
+    faltando = ([] if col else [COL_M3]) + [c for c in ("Nota Fiscal", "Transportadora") if c not in df.columns]
+    if faltando:
+        raise ValueError("Arquivo não parece ser a exportação 'Acompanhamento Saída por Nota Fiscal'. "
+                         "Colunas ausentes: " + ", ".join(faltando))
+    return df.rename(columns={col: COL_M3}) if col != COL_M3 else df
+
+
+def anonimizar_cubagem(conteudo: bytes, nome_arquivo: str = "", colunas=("Destinatário",)):
+    """Esvazia as colunas pessoais (nome e CPF/CNPJ do destinatário, entrega, motorista) da base crua da
+    cubagem, mantendo todo o resto igual. Retorna (bytes, nome_arquivo). .xlsx vira CSV (;)."""
+    import csv
+    alvo = {re.sub(r"\s+", " ", c).strip() for c in colunas}
+    if conteudo[:2] == b"\x1f\x8b":
+        conteudo = gzip.decompress(conteudo)
+        nome_arquivo = re.sub(r"\.gz$", "", nome_arquivo or "", flags=re.I)
+    if conteudo[:2] == b"PK" or (nome_arquivo or "").lower().endswith((".xlsx", ".xls")):
+        df = pd.read_excel(io.BytesIO(conteudo), dtype=str)
+        for c in df.columns:
+            if re.sub(r"\s+", " ", str(c)).strip() in alvo:
+                df[c] = ""
+        nome = re.sub(r"\.xlsx?$", ".csv", nome_arquivo or "base.xlsx", flags=re.I)
+        return df.to_csv(index=False, sep=";").encode("utf-8-sig"), nome
+    enc = "utf-8"
+    for e in ("utf-8-sig", "cp1252", "latin-1"):
+        try:
+            texto = conteudo.decode(e); enc = e; break
+        except UnicodeDecodeError:
+            continue
+    fim = "\r\n" if "\r\n" in texto[:5000] else "\n"
+    primeira = texto.split("\n", 1)[0]
+    sep = ";" if primeira.count(";") > primeira.count(",") else ","
+    linhas = list(csv.reader(io.StringIO(texto, newline=""), delimiter=sep))
+    if not linhas:
+        return conteudo, nome_arquivo
+    idx = [i for i, c in enumerate(linhas[0]) if re.sub(r"\s+", " ", c).strip() in alvo]
+    for r in linhas[1:]:
+        for i in idx:
+            if len(r) > i:
+                r[i] = ""
+    out = io.StringIO(newline="")
+    csv.writer(out, delimiter=sep, lineterminator=fim).writerows(linhas)
+    txt = out.getvalue()
+    if not texto.endswith(("\n", "\r")):
+        txt = txt[: -len(fim)]
+    return txt.encode("utf-8-sig" if enc == "utf-8-sig" else enc), nome_arquivo
+
+
+def tratar_cubagem(df_bruto: pd.DataFrame, regras: dict, nome_arquivo: str = ""):
+    """Base da cubagem -> (tratada, qualidade, data_extracao).
+
+    Tratada: Pedido de Venda, Nota Fiscal, Transportadora (nome limpo: sem espaços extras e sem ponto final,
+    'CAXIAS ... LTDA.' = 'CAXIAS ... LTDA'), Cubagem m³ (decimal com vírgula convertido) e Status NF.
+    Não leva nenhuma coluna de cliente."""
+    cfg = regras.get("cubagem", {})
+    rot = cfg.get("rotulo_sem_transportadora", SEM_TRANSPORTADORA)
+    df = df_bruto.copy()
+    txt = lambda c: df[c].astype("string").str.strip() if c in df.columns else pd.Series(pd.NA, index=df.index, dtype="string")
+    bruto_m3 = df[COL_M3].astype("string").str.strip()
+    m3 = parse_decimal_br(bruto_m3)
+    vazio = bruto_m3.isna() | (bruto_m3 == "")
+    out = pd.DataFrame({
+        "Pedido de Venda": txt("Pedido de Venda"),
+        "Nota Fiscal": txt("Nota Fiscal"),
+        "Transportadora": df["Transportadora"].map(_limpar_nome).replace("", rot),
+        "Cubagem m³": m3.fillna(0.0).round(6),
+        "Status NF": txt("Status da Nota Fiscal").str.upper(),
+    })
+    q = {
+        "linhas_lidas": int(len(df)),
+        "cubagem_zero": int((m3 == 0).sum()),
+        "cubagem_vazia": int(vazio.sum()),
+        "cubagem_ilegivel": int((m3.isna() & ~vazio).sum()),
+        "sem_pedido_e_sem_nf": int((_chave_doc(out["Pedido de Venda"]).isna() & _chave_doc(out["Nota Fiscal"]).isna()).sum()),
+        "nf_repetidas": int(_chave_doc(out["Nota Fiscal"]).dropna().duplicated().sum()),
+        "m3_total": round(float(out["Cubagem m³"].sum()), 6),
+    }
+    data_ext = extrair_data_exportacao(nome_arquivo)
+    q["data_extracao_origem"] = "nome do arquivo" if data_ext else "horário do processamento"
+    if data_ext is None:
+        data_ext = datetime.now(TZ_BR).replace(tzinfo=None)
+    return out, q, data_ext
+
+
+def ler_tratada_cubagem(conteudo: bytes) -> pd.DataFrame:
+    if conteudo[:2] == b"\x1f\x8b":
+        conteudo = gzip.decompress(conteudo)
+    df = pd.read_csv(io.BytesIO(conteudo), sep=";", dtype=str, encoding="utf-8-sig")
+    df["Cubagem m³"] = pd.to_numeric(df["Cubagem m³"], errors="coerce").fillna(0.0)
+    return df[COLUNAS_CUBAGEM]
+
+
+def _df_registros(t) -> pd.DataFrame | None:
+    return pd.DataFrame(t["rows"], columns=t["cols"]) if t and t.get("cols") else None
+
+
+def _casar(u: pd.DataFrame, cub: pd.DataFrame):
+    """Cubagem de cada pedido de `u`: primeiro pelo Pedido de Venda e, se não achar, pela Nota Fiscal.
+    Cada linha da cubagem serve a um só pedido (chaves repetidas entre pedidos: só o primeiro recebe).
+    Devolve (m3, achou, via, transportadora_na_cubagem, linhas_da_cubagem_usadas)."""
+    kp, kn = _chave_doc(u["Pedido de Venda"]), _chave_doc(u["Nota Fiscal"])
+    g_p = cub.dropna(subset=["_ped"]).groupby("_ped")
+    m3 = kp.map(g_p["Cubagem m³"].sum()).astype("float64")
+    t_cub = kp.map(g_p["Transportadora"].first()).astype("object")
+    m3[kp.notna() & kp.duplicated(keep="first")] = np.nan
+    achou_p = m3.notna()
+    usada = cub["_ped"].isin(set(kp[achou_p].dropna()))
+
+    livre = cub[~usada].dropna(subset=["_nf"])
+    g_n = livre.groupby("_nf")
+    cand = kn[~achou_p & kn.notna()]
+    cand = cand[~cand.duplicated(keep="first")]
+    m3_n = cand.map(g_n["Cubagem m³"].sum()).astype("float64")
+    achou_n = m3_n.notna()
+    m3.loc[m3_n.index[achou_n]] = m3_n[achou_n]
+    t_cub.loc[cand.index[achou_n]] = cand[achou_n].map(g_n["Transportadora"].first())
+    usada = usada | (cub["_nf"].isin(set(cand[achou_n])) & ~usada)
+    via = pd.Series("", index=u.index)
+    via[achou_p] = "pedido"
+    via[m3_n.index[achou_n]] = "nf"
+    return m3.fillna(0.0), m3.notna(), via, t_cub, usada
+
+
+def _agrega_m3(g):
+    return g.agg(pedidos=("_um", "size"), com_cubagem=("_achou", "sum"), m3=("_m3", "sum"))
+
+
+def montar_cubagem(cub: pd.DataFrame, qualidade: dict, data_ext, regras: dict, nome_arquivo: str = "",
+                   dash: dict | None = None) -> dict:
+    """Monta o cubagem.json: visão bruta (soma do arquivo por transportadora, igual à tabela manual) e,
+    havendo a base principal (`dash`, o dashboard.json do Acompanhamento Geral), o cruzamento com os
+    pedidos em aberto (as transferências O PROPRIO ficam de fora)."""
+    cfg = regras.get("cubagem", {})
+    rot = cfg.get("rotulo_sem_transportadora", SEM_TRANSPORTADORA)
+    r6 = lambda x: round(float(x), 6)
+    cub = cub[COLUNAS_CUBAGEM].reset_index(drop=True).copy()
+    cub["_ped"], cub["_nf"] = _chave_doc(cub["Pedido de Venda"]), _chave_doc(cub["Nota Fiscal"])
+    excl = {normalizar_texto(t) for t in regras.get("transportadoras_excluidas", [])}
+    cub["_excl"] = cub["Transportadora"].map(normalizar_texto).isin(excl)
+
+    # visão bruta: soma direta da coluna, uma linha por transportadora
+    base_bruta = cub if cfg.get("bruto_inclui_transportadoras_excluidas", True) else cub[~cub["_excl"]]
+    bruto = (base_bruta.groupby("Transportadora").agg(linhas=("Nota Fiscal", "size"), m3=("Cubagem m³", "sum"))
+             .reset_index().sort_values(["m3", "Transportadora"], ascending=[False, True]))
+    bruto["m3"] = bruto["m3"].round(6)
+
+    cruzado = cobertura = None
+    principal = None
+    pedidos_abertos = dash.get("pedidos_abertos") if dash else None
+    if dash and pedidos_abertos:
+        abertos_status = regras["status_no_acompanhamento"]
+        principal = {"data_extracao": dash["meta"]["data_extracao"], "arquivo": dash["meta"].get("arquivo")}
+        p = _df_registros(pedidos_abertos)
+        p = p[p["Status Cockpit"].isin(abertos_status)
+              & ~p["Transportadora"].map(normalizar_texto).isin(excl)].copy()
+        p["_g"] = "P"
+        cols_u = ["_g", "Pedido de Venda", "Nota Fiscal", "Transportadora", "Canal", "Centro", "Depósito", "Status Cockpit"]
+        u = p.reindex(columns=cols_u).reset_index(drop=True)
+        u["Transportadora"] = u["Transportadora"].map(_limpar_nome).replace("", rot)
+        m3, achou, via, t_cub, usada = _casar(u, cub)
+        u["_m3"], u["_achou"], u["_um"] = m3, achou.astype(int), 1
+        eh_p = u["_g"] == "P"
+        up = u[eh_p]
+
+        dims = ["Transportadora", "Canal", "Centro", "Depósito", "Status Cockpit"]
+        cruz = _agrega_m3(up.groupby(dims, dropna=False)).reset_index().sort_values("m3", ascending=False)
+        cruz["m3"] = cruz["m3"].round(6)
+        cruzado = _registros(cruz)
+
+        sem = cub[~usada]
+        sem_status = sem["Status NF"].fillna("(sem status)").value_counts()
+        diverge = achou & t_cub.notna() & (t_cub.map(_limpar_nome) != u["Transportadora"])
+        n_ab, n_ok = int(len(up)), int(up["_achou"].sum())
+        cobertura = {
+            "pedidos_abertos": n_ab, "com_cubagem": n_ok, "sem_cubagem": n_ab - n_ok,
+            "pct": round(n_ok / n_ab, 4) if n_ab else None,
+            "via_nota_fiscal": int(((via == "nf") & eh_p).sum()),
+            "transportadora_divergente": int((diverge & eh_p).sum()),
+            "cubagem_sem_pedido": {
+                "linhas": int(len(sem)), "m3": r6(sem["Cubagem m³"].sum()),
+                "linhas_transportadoras_excluidas": int(sem["_excl"].sum()),
+                "m3_transportadoras_excluidas": r6(sem.loc[sem["_excl"], "Cubagem m³"].sum()),
+                "por_status": {str(k): int(v) for k, v in sem_status.items()},
+            },
+        }
+
+    ext = pd.Timestamp(data_ext)
+    return {
+        "meta": {
+            "versao_pipeline": VERSAO_PIPELINE,
+            "versao_regras": regras.get("versao_regras"),
+            "arquivo": nome_arquivo,
+            "data_extracao": ext.strftime("%Y-%m-%dT%H:%M:%S"),
+            "processado_em": datetime.now(TZ_BR).strftime("%Y-%m-%dT%H:%M:%S"),
+            "casas_decimais": int(cfg.get("casas_decimais", 3)),
+            "cobertura_minima_pct": cfg.get("cobertura_minima_pct", 0.9),
+            "aviso_defasagem_horas": cfg.get("aviso_defasagem_horas", 24),
+            "principal": principal,
+        },
+        "qualidade": qualidade,
+        "bruto": _registros(bruto),
+        "bruto_total": {"linhas": int(len(cub)), "m3": r6(cub["Cubagem m³"].sum())},
+        "cruzado": cruzado,
+        "cobertura": cobertura,
+        "linhas": _registros(cub[COLUNAS_CUBAGEM]),
+    }
+
+
+def processar_cubagem(conteudo: bytes, nome_arquivo: str, regras: dict, dash: dict | None = None):
+    """Ponto de entrada da cubagem: bytes -> (tratada, cubagem_dict). `dash` = dashboard da base principal."""
+    bruto = ler_cubagem(conteudo, nome_arquivo)
+    cub, q, data_ext = tratar_cubagem(bruto, regras, nome_arquivo)
+    return cub, montar_cubagem(cub, q, data_ext, regras, nome_arquivo, dash)
+
+
+def recruzar_cubagem(cubagem: dict, dash: dict | None, regras: dict) -> dict:
+    """Refaz o cruzamento de uma cubagem já tratada (o 'linhas' do cubagem.json) com outra base principal.
+    Usado quando só a base principal muda."""
+    cub = _df_registros(cubagem["linhas"])
+    cub["Cubagem m³"] = pd.to_numeric(cub["Cubagem m³"], errors="coerce").fillna(0.0)
+    m = cubagem["meta"]
+    return montar_cubagem(cub, cubagem.get("qualidade", {}), datetime.fromisoformat(m["data_extracao"]),
+                          regras, m.get("arquivo") or "", dash)
