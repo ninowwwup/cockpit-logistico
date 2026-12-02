@@ -13,6 +13,11 @@ Para cada base processada:
     data/publicado/dashboard.json                              -> versão mais recente (a que o site mostra)
     data/publicado/base_tratada.csv.gz                         -> download da base tratada
     data/publicado/historico.json                              -> índice de todas as importações
+
+Base de cubagem (Acompanhamento Saída por Nota Fiscal, coluna 'Cubagem (m³)'), reconhecida pelo cabeçalho:
+    data/historico_cubagem/AAAA-MM-DD/HHMM__<arquivo>/         -> bruta (sem dados pessoais), tratada e meta
+    data/publicado/cubagem.json                                -> cubagem cruzada com a última base principal
+    data/publicado/historico_cubagem.json                      -> índice das cubagens importadas
 """
 from __future__ import annotations
 
@@ -23,6 +28,7 @@ import os
 import re
 import shutil
 import sys
+from datetime import datetime
 from pathlib import Path
 
 import numpy as np
@@ -99,14 +105,17 @@ def base_anterior(dados: Path, ext) -> tuple:
             melhor = (e, d.parent)
     if melhor is None:
         return None, None
-    from datetime import datetime
     df = cockpit.ler_tratada((melhor[1] / "tratada.csv.gz").read_bytes())
     return df, datetime.fromisoformat(melhor[0])
 
 
 def processar_arquivo(caminho: Path, regras: dict, dados: Path) -> dict:
+    """Processa uma exportação do WMS. A cubagem (Acompanhamento Saída por Nota Fiscal) é reconhecida pela
+    coluna 'Cubagem (m³)', não pelo nome do arquivo; qualquer outra vai para o fluxo do Acompanhamento Geral."""
     conteudo = caminho.read_bytes()
     nome = caminho.name
+    if cockpit.detectar_tipo(conteudo, nome) == "cubagem":
+        return processar_cubagem_arquivo(caminho, regras, dados)
     anterior, ext_ant = base_anterior(dados, cockpit.extrair_data_exportacao(nome))
     base, dash = cockpit.processar(conteudo, nome, regras, anterior=anterior, ext_anterior=ext_ant)
 
@@ -168,6 +177,105 @@ def processar_arquivo(caminho: Path, regras: dict, dados: Path) -> dict:
     return dash
 
 
+# ----------------------------------------------------------------------------- cubagem
+# Base de cubagem (m³ por nota fiscal), ~1x por dia. Fica numa árvore própria do histórico para não
+# se misturar com as bases do Acompanhamento Geral:
+#   data/historico_cubagem/AAAA-MM-DD/HHMM__<arquivo>/bruta.csv.gz   crua, sem os dados pessoais
+#                                                      tratada.csv.gz  pedido, NF, transportadora, m³, status
+#                                                      meta.json       arquivo, extração e qualidade
+#   data/publicado/cubagem.json            cruzamento da última cubagem com a última base principal
+#   data/publicado/historico_cubagem.json  índice das cubagens importadas
+PASTA_CUBAGEM = "historico_cubagem"
+
+
+def processar_cubagem_arquivo(caminho: Path, regras: dict, dados: Path) -> dict:
+    conteudo = caminho.read_bytes()
+    nome = caminho.name
+    bruto = cockpit.ler_cubagem(conteudo, nome)
+    cub, q, data_ext = cockpit.tratar_cubagem(bruto, regras, nome)
+    ext = data_ext.strftime("%Y-%m-%dT%H:%M:%S")
+    pasta = dados / PASTA_CUBAGEM / ext[:10] / f"{ext[11:13]}{ext[14:16]}__{Path(nome).stem.replace('.csv', '')}"
+    pasta.mkdir(parents=True, exist_ok=True)
+
+    # base crua: repositório público, então nome/CPF/CNPJ do destinatário, entrega e motorista saem
+    priv = regras.get("privacidade", {})
+    bruta, nome_b = conteudo, nome
+    if priv.get("anonimizar_cubagem_na_bruta", True):
+        bruta, nome_b = cockpit.anonimizar_cubagem(
+            conteudo, nome, regras.get("cubagem", {}).get("colunas_a_esvaziar", ["Destinatário"]))
+    elif bruta[:2] == b"\x1f\x8b":
+        bruta = gzip.decompress(bruta)
+    nome_bruta = "bruta" + "".join(Path(nome_b.replace(".gz", "")).suffixes or [".csv"]) + ".gz"
+    for antiga in pasta.glob("bruta.*.gz"):
+        antiga.unlink()
+    with open(pasta / nome_bruta, "wb") as raw, gzip.GzipFile(fileobj=raw, mode="wb", mtime=0) as f:
+        f.write(bruta)
+    cub.to_csv(pasta / "tratada.csv.gz", index=False, sep=";", encoding="utf-8-sig",
+               compression={"method": "gzip", "mtime": 0})
+    salvar_json({"arquivo": nome.removesuffix(".gz"), "data_extracao": ext, "qualidade": q}, pasta / "meta.json")
+
+    # índice
+    pub = dados / "publicado"
+    idx_path = pub / "historico_cubagem.json"
+    idx = json.loads(idx_path.read_text("utf-8")) if idx_path.exists() else []
+    snap = {"data_extracao": ext, "processado_em": datetime.now(cockpit.TZ_BR).strftime("%Y-%m-%dT%H:%M:%S"),
+            "arquivo": nome.removesuffix(".gz"), "enviado_por": os.environ.get("GITHUB_ACTOR", os.environ.get("USERNAME", "local")),
+            "linhas": q["linhas_lidas"], "m3_total": q["m3_total"]}
+    try:
+        snap["pasta"] = pasta.resolve().relative_to(RAIZ).as_posix()
+    except ValueError:
+        snap["pasta"] = pasta.as_posix()
+    idx = [s for s in idx if s["data_extracao"] != ext] + [snap]
+    idx.sort(key=lambda s: s["data_extracao"])
+    salvar_json(idx, idx_path)
+
+    cubagem = recalcular_cubagem(dados, regras)
+    print(f"✔ {nome}: cubagem, {q['linhas_lidas']} linhas, {q['m3_total']:.3f} m³ (extração {ext})")
+    return cubagem
+
+
+def ultima_cubagem(dados: Path):
+    """Pasta da cubagem mais recente do histórico (as pastas AAAA-MM-DD/HHMM__ ordenam por extração)."""
+    pastas = sorted(p.parent for p in (dados / PASTA_CUBAGEM).glob("*/*/tratada.csv.gz"))
+    return pastas[-1] if pastas else None
+
+
+def recalcular_cubagem(dados: Path, regras: dict):
+    """Cruza a cubagem mais recente guardada com a base principal publicada e grava publicado/cubagem.json.
+    Roda quando chega uma cubagem nova (cruza com a última base principal) e quando chega uma base
+    principal nova (cruza com a última cubagem). Sem cubagem guardada não faz nada."""
+    pasta = ultima_cubagem(dados)
+    if pasta is None:
+        return None
+    meta = json.loads((pasta / "meta.json").read_text("utf-8"))
+    cub = cockpit.ler_tratada_cubagem((pasta / "tratada.csv.gz").read_bytes())
+    dash = None
+    arq = dados / "publicado" / "dashboard.json"
+    if arq.exists():
+        try:
+            dash = json.loads(arq.read_text("utf-8"))
+        except Exception:
+            dash = None
+    cubagem = cockpit.montar_cubagem(cub, meta["qualidade"], datetime.fromisoformat(meta["data_extracao"]),
+                                     regras, meta["arquivo"], dash)
+    salvar_json(cubagem, dados / "publicado" / "cubagem.json")
+    return cubagem
+
+
+def reprocessar_cubagem(dados: Path, regras: dict) -> int:
+    """Reaplica as regras atuais em todas as cubagens cruas do histórico."""
+    import tempfile
+    brutas = sorted((dados / PASTA_CUBAGEM).glob("*/*/bruta.*.gz"))
+    (dados / "publicado" / "historico_cubagem.json").unlink(missing_ok=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        for b in brutas:
+            nome = b.parent.name.split("__", 1)[-1] + "".join(Path(b.name).suffixes[:-1])
+            orig = Path(tmp) / nome
+            orig.write_bytes(gzip.decompress(b.read_bytes()))
+            processar_cubagem_arquivo(orig, regras, dados)
+    return len(brutas)
+
+
 def reconstruir_ultima_bruta(dados: Path):
     """Recria o arquivo original a partir de data/historico/.../bruta.*.gz mais recente."""
     brutas = sorted((dados / "historico").glob("*/*/bruta.*.gz"))
@@ -194,6 +302,8 @@ def reprocessar_tudo(dados: Path, regras: dict) -> int:
             orig = Path(tmp) / nome
             orig.write_bytes(gzip.decompress(b.read_bytes()))
             processar_arquivo(orig, regras, dados)
+    reprocessar_cubagem(dados, regras)
+    recalcular_cubagem(dados, regras)
     return len(brutas)
 
 
@@ -260,6 +370,9 @@ def main():
             erros += 1
             print(f"✖ {arq.name}: {e}", file=sys.stderr)
 
+    # base principal nova ou regras novas: refaz o cruzamento com a última cubagem guardada
+    if arquivos or a.reprocessar_tudo:
+        recalcular_cubagem(dados, regras)
     if not arquivos:
         print("Nenhuma base nova em data/entrada/.")
     if a.build_site:

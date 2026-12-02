@@ -85,3 +85,12 @@ def test_destinatario_em_branco_conta_como_transferencia(regras):
     _, dash = cockpit.processar(csv_bytes([linha("T", transp=PROPRIO, dest="")]), "x.csv", regras)
     t = pd.DataFrame(dash["transferencias"]["rows"], columns=dash["transferencias"]["cols"])
     assert t.loc[0, "Tipo"] == "Transferência"
+
+
+def test_transferencias_publicadas_levam_o_volume(regras):
+    """O painel soma a coluna Vol (Qtde Volume) das transferências."""
+    ls = _linhas()
+    ls[1]["Qtde Volume"], ls[2]["Qtde Volume"] = "7", "5"
+    _, dash = cockpit.processar(csv_bytes(ls), "x.csv", regras)
+    t = pd.DataFrame(dash["transferencias"]["rows"], columns=dash["transferencias"]["cols"])
+    assert t["Qtde Volume"].sum() == 12
