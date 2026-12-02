@@ -23,6 +23,25 @@ O topo da página mostra **há quanto tempo a base foi extraída do WMS** (o nú
 - Nas dinâmicas, **Compartilhar** envia a imagem direto para o WhatsApp pelo menu do celular.
 - Os ícones PNG do app são gerados automaticamente na publicação, a partir de `site/icons/*.svg`.
 
+## Base de cubagem (m³ por transportadora)
+
+Segunda exportação do Senior WMS, da tela **Acompanhamento Saída por Nota Fiscal** (CSV com a coluna `Cubagem (m³)`, decimal com vírgula). O time a usa toda manhã para dizer a cada transportadora **quantos m³ coletar** e dimensionar os veículos.
+
+- **Quando importar:** cerca de **1 vez por dia**, de manhã. Ela **não** entra no alarme de atualização (verde/amarelo/vermelho), que vale só para o Acompanhamento Geral, e o painel funciona normalmente sem ela. O topo mostra, em tom neutro, *Cubagem: extraída dd/mm hh:mm*.
+- **Como importar:** igual à base principal (*Importar base* ou arrastar o arquivo, ou `data/entrada/`). O tipo é reconhecido **pela coluna `Cubagem (m³)`**, não pelo nome. No navegador o painel mostra na hora e **Publicar para o time** envia as duas bases (cada uma sem dados pessoais).
+- **Onde ver:** aba **Transportadoras › Cubagem por transportadora** (tabela *Transportadora | Pedidos | m³* com *Total Geral*, 3 casas, ordenável, filtro de canal/centro/depósito e de etapa, botão **Copiar tabela** para colar no WhatsApp ou e-mail).
+- **Duas visões:** *Cruzado com pedidos em aberto* (padrão) e *Base completa (relatório manual)*, que é a soma direta da coluna do arquivo por transportadora, igual à tabela feita à mão.
+- **Transferências:** o card **Volumes das transferências** (aba Transferências, ao lado de *Total na base*) soma a coluna *Vol.* das transferências da lista. Não depende da cubagem.
+
+### Como o cruzamento funciona
+1. Nomes de transportadora são normalizados (espaços, maiúsculas e ponto final): `CAXIAS CARGAS AEREAS LTDA.` e `CAXIAS CARGAS AEREAS LTDA` viram uma só.
+2. Pedidos **em aberto** da base principal (etapas 1 a 5, sem expedidos e cancelados, sem O PROPRIO) são casados com a cubagem pelo **Pedido de Venda** e, se não achar, pela **Nota Fiscal** (zeros à esquerda são ignorados; pedido de venda vazio, comum em documentos tipo 2, cai na NF). Cada linha da cubagem serve a um único pedido; se o pedido tem várias NFs, somam-se.
+3. A transportadora e o canal/etapa vêm da **base principal**; a cubagem só traz o m³. O painel avisa quando alguma divergência de transportadora é encontrada (`cobertura.transportadora_divergente` no `cubagem.json`).
+4. **Cobertura:** o painel informa quantos pedidos em aberto ficaram **sem cubagem** (o total em m³ está incompleto) e quantas notas da cubagem não têm pedido em aberto na base principal (já expedidas, canceladas, de outro depósito ou posteriores à base principal). Se a cubagem for muito mais velha que a base principal, aparece um aviso.
+5. Quando só a base principal muda, o cruzamento é refeito com a última cubagem guardada; quando só a cubagem muda, com a última base principal.
+
+Parâmetros em `config/regras.json › cubagem` (casas decimais, cobertura mínima, aviso de defasagem, colunas a esvaziar, se a visão completa inclui O PROPRIO).
+
 ## Regras de tratamento (`config/regras.json`)
 
 1. Remove a transportadora **O PROPRIO** (transferências entre filiais).
@@ -41,6 +60,12 @@ data/historico/AAAA-MM-DD/HHMM__Exportacao_xxx/
     tratada.csv.gz    base tratada (sem a coluna Destinatário)
     dashboard.json    visões calculadas daquela extração
 data/publicado/       o que o site mostra (última extração + índice do histórico)
+
+data/historico_cubagem/AAAA-MM-DD/HHMM__Exportacao_xxx/
+    bruta.csv.gz      base crua da cubagem, sem destinatário, CPF/CNPJ, entrega e motorista
+    tratada.csv.gz    pedido, NF, transportadora, m³ e status da NF
+    meta.json         arquivo, extração e qualidade
+data/publicado/cubagem.json   cubagem cruzada com a última base principal (o que o site mostra)
 ```
 
 ### Token para o botão "Publicar para o time"
@@ -52,6 +77,7 @@ O token fica salvo só no navegador de quem publica.
 
 ## Privacidade (repositório público)
 - **Nome de cliente nunca vai para o GitHub.** O botão *Publicar para o time* esvazia a coluna `Destinatário` no próprio navegador antes de enviar, e o processamento faz o mesmo por segurança (`privacidade.anonimizar_destinatario_na_bruta`).
+- Na **cubagem**, `Destinatário`, `CNPJ/CPF do Destinatário`, `CNPJ da Entrega`, `Entrega` e `Motorista` são esvaziados no navegador e de novo no processamento (`privacidade.anonimizar_cubagem_na_bruta` e `cubagem.colunas_a_esvaziar`); a base tratada da cubagem nunca leva essas colunas.
 - O site e o repositório mostram números de pedido, NF, onda, carga e transportadora. Para não publicar a lista de pedidos, use `privacidade.publicar_lista_pedidos_abertos: false`.
 - A importação local (sem publicar) acontece só no navegador de quem importou; nada sai do computador.
 
@@ -59,7 +85,7 @@ O token fica salvo só no navegador de quem publica.
 ```
 config/regras.json          parâmetros de negócio
 pipeline/cockpit.py         tratamento (o mesmo arquivo roda no Actions e no navegador via Pyodide)
-pipeline/processar.py       linha de comando: processa data/entrada, salva histórico, monta o site
+pipeline/processar.py       linha de comando: processa data/entrada (Acompanhamento Geral e cubagem), salva histórico, monta o site
 pipeline/icones.py          gera os ícones PNG do app a partir dos SVG
 site/                       página, PWA (manifest + service worker) e ícones
 .github/workflows/          automação de processamento e publicação (na raiz do repositório)
