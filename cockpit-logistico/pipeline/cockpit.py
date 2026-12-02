@@ -839,7 +839,7 @@ def montar_cubagem(cub: pd.DataFrame, qualidade: dict, data_ext, regras: dict, n
         cruz["m3"] = cruz["m3"].round(6)
         cruzado = _registros(cruz)
 
-        sem = cub[~usada]
+        sem = cub[~usada & ~cub["_excl"]]  # O PROPRIO (transferências) fica fora desta conta
         sem_status = sem["Status NF"].fillna("(sem status)").value_counts()
         diverge = achou & t_cub.notna() & (t_cub.map(_limpar_nome) != u["Transportadora"])
         n_ab, n_ok = int(len(up)), int(up["_achou"].sum())
@@ -850,8 +850,6 @@ def montar_cubagem(cub: pd.DataFrame, qualidade: dict, data_ext, regras: dict, n
             "transportadora_divergente": int((diverge & eh_p).sum()),
             "cubagem_sem_pedido": {
                 "linhas": int(len(sem)), "m3": r6(sem["Cubagem m³"].sum()),
-                "linhas_transportadoras_excluidas": int(sem["_excl"].sum()),
-                "m3_transportadoras_excluidas": r6(sem.loc[sem["_excl"], "Cubagem m³"].sum()),
                 "por_status": {str(k): int(v) for k, v in sem_status.items()},
             },
         }

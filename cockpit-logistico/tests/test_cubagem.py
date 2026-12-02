@@ -135,7 +135,7 @@ def test_o_proprio_fica_fora_das_transportadoras(regras):
     ]), "x.csv", regras, dash)
     assert PROPRIO not in set(df(c["cruzado"])["Transportadora"])
     assert df(c["cruzado"])["m3"].sum() == 1.0
-    assert c["cobertura"]["cubagem_sem_pedido"]["linhas"] == 1
+    assert c["cobertura"]["cubagem_sem_pedido"]["linhas"] == 0  # O PROPRIO não conta como sem pedido
     assert "transferencias" not in c
     # a visão bruta (relatório manual) continua com tudo, inclusive O PROPRIO
     assert dict(zip(df(c["bruto"])["Transportadora"], df(c["bruto"])["m3"]))[PROPRIO] == 10.5
