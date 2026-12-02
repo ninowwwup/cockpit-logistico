@@ -25,7 +25,14 @@ def _default(o):
     if hasattr(o, "isoformat"): return o.isoformat()
     return str(o)
 
-def rodar(dados, nome, ant=None, ext_ant=None):
+def _json(obj):
+    txt = json.dumps(obj, ensure_ascii=False, default=_default)
+    return re.sub(r"(?<=[,\\[:])-?(?:NaN|Infinity)(?=[,\\]}])", "null", txt)
+
+def detectar(dados, nome):
+    return cockpit.detectar_tipo(bytes(dados), nome)
+
+def rodar(dados, nome, ant=None, ext_ant=None, cub_json=None):
     anterior, ext = None, None
     if ant is not None and ext_ant:
         try:
@@ -34,12 +41,24 @@ def rodar(dados, nome, ant=None, ext_ant=None):
         except Exception:
             anterior, ext = None, None  # sem comparativo, mas a importação segue
     base, dash = cockpit.processar(bytes(dados), nome, REGRAS, anterior=anterior, ext_anterior=ext)
-    txt = json.dumps(dash, ensure_ascii=False, default=_default)
-    txt = re.sub(r"(?<=[,\\[:])-?(?:NaN|Infinity)(?=[,\\]}])", "null", txt)
+    txt = _json(dash)
     csv = base.to_csv(index=False, sep=";", date_format="%d/%m/%Y %H:%M:%S")
     anon, nome_anon = cockpit.anonimizar_bruta(
         bytes(dados), nome, manter_transportadoras=set(REGRAS.get("transportadoras_excluidas", [])))
-    return txt, csv, anon, nome_anon
+    cub = None
+    if cub_json:  # já há uma cubagem na tela: refaz o cruzamento com esta base principal
+        try:
+            cub = _json(cockpit.recruzar_cubagem(json.loads(str(cub_json)), dash, REGRAS))
+        except Exception:
+            cub = None
+    return txt, csv, anon, nome_anon, cub
+
+def rodar_cubagem(dados, nome, dash_json=None):
+    dash = json.loads(str(dash_json)) if dash_json else None
+    cub, res = cockpit.processar_cubagem(bytes(dados), nome, REGRAS, dash)
+    anon, nome_anon = cockpit.anonimizar_cubagem(
+        bytes(dados), nome, REGRAS.get("cubagem", {}).get("colunas_a_esvaziar", ["Destinatário"]))
+    return _json(res), anon, nome_anon
 `);
   return py;
 }
@@ -65,18 +84,33 @@ self.onmessage = async (e) => {
     self.postMessage({ tipo: "passo", i: 1 });
     const dados = py.toPy(new Uint8Array(e.data.buf));
     self.postMessage({ tipo: "passo", i: 2 });
+    const tipo = String(py.globals.get("detectar")(dados, e.data.nome));
+    const bytesDe = (p) => {
+      const a = p instanceof Uint8Array ? p.slice() : new Uint8Array(p && p.toJs ? p.toJs() : p);
+      if (p && p.destroy) p.destroy();
+      return a;
+    };
+    if (tipo === "cubagem") {
+      // exportação "Acompanhamento Saída por Nota Fiscal": cruza com a base principal que está na tela
+      const res = py.globals.get("rodar_cubagem")(dados, e.data.nome, e.data.dash || null);
+      self.postMessage({ tipo: "passo", i: 3 });
+      const [cub, anonPy, nomeAnon] = res.toJs();
+      const anon = bytesDe(anonPy);
+      res.destroy(); dados.destroy();
+      self.postMessage({ tipo: "ok", kind: "cubagem", cub, anon, nomeAnon: String(nomeAnon || e.data.nome),
+                         segundos: (performance.now() - t0) / 1000 });
+      return;
+    }
     const ant = pub ? py.toPy(pub.buf) : null;
-    const res = py.globals.get("rodar")(dados, e.data.nome, ant, pub ? pub.ext : null);
+    const res = py.globals.get("rodar")(dados, e.data.nome, ant, pub ? pub.ext : null, e.data.cub || null);
     if (ant) ant.destroy();
     self.postMessage({ tipo: "passo", i: 3 });
-    const [dash, csv, anonPy, nomeAnon] = res.toJs();
+    const [dash, csv, anonPy, nomeAnon, cub] = res.toJs();
     // base crua com a coluna Destinatário em branco (é a que vai para o GitHub)
-    const anon = anonPy instanceof Uint8Array ? anonPy.slice()
-      : new Uint8Array(anonPy && anonPy.toJs ? anonPy.toJs() : anonPy);
-    if (anonPy && anonPy.destroy) anonPy.destroy();
+    const anon = bytesDe(anonPy);
     res.destroy(); dados.destroy();
-    self.postMessage({ tipo: "ok", dash, csv: "﻿" + csv, anon, nomeAnon: String(nomeAnon || e.data.nome),
-                       segundos: (performance.now() - t0) / 1000 });
+    self.postMessage({ tipo: "ok", kind: "base", dash, csv: "﻿" + csv, anon, nomeAnon: String(nomeAnon || e.data.nome),
+                       cub: cub || null, segundos: (performance.now() - t0) / 1000 });
   } catch (err) {
     const msg = String(err.message || err);
     const util = msg.split("\n").filter((l) => l.trim()).pop();
