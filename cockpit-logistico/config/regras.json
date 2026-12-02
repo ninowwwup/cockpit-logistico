@@ -1,6 +1,6 @@
 {
   "_comentario": "Parâmetros de tratamento da base Senior WMS. Edite aqui para mudar regras sem mexer no código.",
-  "versao_regras": "2026-11-30",
+  "versao_regras": "2026-12-02",
 
   "transportadoras_excluidas": ["O PROPRIO"],
   "destinatarios_internos": ["SPRINGER CARRIER LTDA"],
@@ -35,6 +35,17 @@
 
   "flag_atualizacao_horas": { "verde_ate": 2, "amarelo_ate": 4 },
 
+  "cubagem": {
+    "_comentario": "Base 'Acompanhamento Saída por Nota Fiscal' (cubagem em m³), importada ~1x por dia. Não entra no alarme de atualização da base principal. A cubagem é detectada pela coluna 'Cubagem (m³)'.",
+    "coluna_cubagem": "Cubagem (m³)",
+    "casas_decimais": 3,
+    "rotulo_sem_transportadora": "(sem transportadora)",
+    "bruto_inclui_transportadoras_excluidas": true,
+    "cobertura_minima_pct": 0.9,
+    "aviso_defasagem_horas": 24,
+    "colunas_a_esvaziar": ["Destinatário", "CNPJ/CPF do Destinatário", "CNPJ da Entrega", "Entrega", "Motorista"]
+  },
+
   "dias_leadtime": 7,
   "dias_series": 21,
 
@@ -42,6 +53,7 @@
     "_comentario": "Repositório público: o nome do cliente (Destinatário) nunca é enviado ao GitHub.",
     "anonimizar_destinatario_na_bruta": true,
     "remover_destinatario_na_publicacao": true,
-    "publicar_lista_pedidos_abertos": true
+    "publicar_lista_pedidos_abertos": true,
+    "anonimizar_cubagem_na_bruta": true
   }
 }
