@@ -41,7 +41,7 @@ jobs:
 
       # Aceita o Acompanhamento Geral e/ou a cubagem (Acompanhamento Saída por Nota Fiscal), reconhecida pela
       # coluna 'Cubagem (m³)'. Chegando só uma das duas, o cruzamento é refeito com a última da outra.
-      - name: Tratar base(s) nova(s): Acompanhamento Geral e/ou cubagem
+      - name: "Tratar base(s) nova(s): Acompanhamento Geral e/ou cubagem"
         run: |
           ARGS="--build-site _site"
           if [ "${{ inputs.reprocessar }}" = "true" ] || git diff --name-only HEAD~1 HEAD 2>/dev/null | grep -qE '^(config|pipeline)/'; then
