@@ -47,13 +47,14 @@
         <span id="frescor-detalhe"></span>
       </span>
     </button>
+    <div class="cub-selo" id="cub-selo" hidden title="Base de cubagem (m³): importada cerca de 1 vez por dia, fora do alarme de atualização"></div>
 
     <div class="acoes">
       <button class="btn btn-claro" id="btn-instalar" hidden title="Instalar o Cockpit como app">
         <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v9m0 0-3.5-3.5M10 12l3.5-3.5M4 14v2.5h12V14"/></svg>
         <span>Instalar app</span>
       </button>
-      <label class="btn btn-claro so-desktop" title="Importar uma nova exportação do Senior WMS (.csv, .xlsx ou .gz)">
+      <label class="btn btn-claro so-desktop" title="Importar uma exportação do Senior WMS: Acompanhamento Geral ou Acompanhamento Saída por Nota Fiscal (cubagem). O tipo é reconhecido sozinho. (.csv, .xlsx ou .gz)">
         <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 13V4m0 0L6.5 7.5M10 4l3.5 3.5M4 14v2.5h12V14"/></svg>
         <span>Importar base</span>
         <input type="file" id="arquivo" accept=".csv,.txt,.gz,.xlsx" hidden>
@@ -188,6 +189,13 @@
     </section>
 
     <section class="aba" id="aba-transp" hidden>
+      <div class="subabas">
+        <div class="seg" id="transp-sub" role="group" aria-label="Visão das transportadoras">
+          <button data-sub="desempenho" aria-pressed="true">Desempenho</button>
+          <button data-sub="cubagem" aria-pressed="false">Cubagem por transportadora</button>
+        </div>
+      </div>
+      <div id="transp-desempenho">
       <article class="cartao">
         <header><h2>Faturado aguardando coleta</h2><p>Por transportadora · clique numa barra para ver os pedidos</p></header>
         <div class="grafico" id="g-transp"></div>
@@ -200,6 +208,25 @@
         <header><h2>Onde cada transportadora atua</h2><p id="tmix-sub">Pedidos da base por canal e centro. O canal vem do depósito; um mesmo centro atende mais de um canal.</p></header>
         <div id="t-tmix"></div>
       </article>
+      </div>
+
+      <div id="transp-cubagem" hidden>
+        <article class="cartao">
+          <header class="com-ctrl">
+            <div><h2>Cubagem por transportadora</h2><p id="cub-sub"></p></div>
+            <div class="ped-ctrl" id="cub-ctrl">
+              <div class="seg" id="cub-modo" role="group" aria-label="Origem dos números">
+                <button data-modo="cruzado" aria-pressed="true" title="Soma só os pedidos em aberto da base principal que têm cubagem">Cruzado com pedidos em aberto</button>
+                <button data-modo="bruto" aria-pressed="false" title="Soma da coluna de cubagem do arquivo, como na tabela feita à mão">Base completa (relatório manual)</button>
+              </div>
+              <select id="cub-status" aria-label="Etapa"></select>
+              <button class="btn" id="cub-copiar" aria-label="Copiar a tabela de cubagem"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="4" width="14" height="12" rx="1.5"/><path d="M3 8h14M3 12h14M8 4v12"/></svg>Copiar tabela</button>
+            </div>
+          </header>
+          <div class="cub-nota" id="cub-cobertura"></div>
+          <div id="t-cub"></div>
+        </article>
+      </div>
     </section>
 
     <section class="aba" id="aba-pedidos" hidden>
@@ -256,7 +283,7 @@
 
   <footer class="rodape" id="rodape"></footer>
 
-  <div class="soltar" id="soltar" hidden><div>Solte a exportação do Senior WMS aqui</div></div>
+  <div class="soltar" id="soltar" hidden><div>Solte a exportação do Senior WMS aqui (Acompanhamento Geral ou Cubagem)</div></div>
 
   <div class="progresso" id="progresso" hidden role="dialog" aria-modal="true" aria-labelledby="prog-titulo">
     <div class="caixa">
@@ -277,6 +304,7 @@
   <dialog id="dlg-publicar">
     <form method="dialog" id="form-publicar">
       <h2>Publicar para o time</h2>
+      <p id="pub-resumo"></p>
       <p>A base crua (sem nomes de clientes) é enviada ao repositório no GitHub. Lá o mesmo tratamento roda de novo e o painel é atualizado para todos em 1–2 minutos.</p>
       <label>Repositório <input id="pub-repo" placeholder="usuario/cockpit-logistico" required></label>
       <label>Token do GitHub <input id="pub-token" type="password" placeholder="github_pat_…" autocomplete="off" required></label>
