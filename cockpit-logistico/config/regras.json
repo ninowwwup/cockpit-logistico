@@ -1,6 +1,6 @@
 {
   "_comentario": "Parâmetros de tratamento da base Senior WMS. Edite aqui para mudar regras sem mexer no código.",
-  "versao_regras": "2026-12-02",
+  "versao_regras": "2026-12-05",
 
   "transportadoras_excluidas": ["O PROPRIO"],
   "destinatarios_internos": ["SPRINGER CARRIER LTDA"],
@@ -23,11 +23,13 @@
   },
   "status_no_acompanhamento": ["1. Importado / Gerar Onda", "2. Separação Iniciada", "3. Separação Concluída / Conferência", "4. Enviado Faturamento", "5. Faturado"],
 
-  "coluna_data_acompanhamento": "Cadastrada em",
+  "_data_referencia": "Data de referência do pedido (coluna derivada 'Data referência'): E-COMMERCE usa 'Emitido em' (só data, conta de 00:00 do dia); LOJAS e GARANTIA usam 'Cadastrada em'. 'Emitido em' vazio cai para 'Cadastrada em' (contado no painel de qualidade). Alimenta a dinâmica Acompanhamento Geral, idade, prazo/SLA, lead time e a cobertura do SAP.",
+  "data_referencia_por_canal": { "E-COMMERCE": "Emitido em", "LOJAS": "Cadastrada em", "GARANTIA": "Cadastrada em" },
+  "data_referencia_padrao": "Cadastrada em",
 
   "faixas_aging_horas": [24, 48, 72],
 
-  "_prazos": "Prazo do cadastro até o faturamento, em horas corridas, por canal. 'Em risco' quando já consumiu prazo_risco_pct do prazo.",
+  "_prazos": "Prazo da data de referência até o faturamento, em horas corridas, por canal. 'Em risco' quando já consumiu prazo_risco_pct do prazo.",
   "prazos_faturamento_horas": { "E-COMMERCE": 48, "LOJAS": 24, "GARANTIA": 24 },
   "prazo_risco_pct": 0.75,
   "sla_dias_cobertura": 7,
@@ -47,7 +49,7 @@
   },
 
   "sap": {
-    "_comentario": "Bases do SAP: ZSD042 (remessas liberadas/bloqueadas para faturamento) e VL06O (remessas de saída, com status da saída de mercadorias). Detectadas pelas colunas; cruzam com o WMS pela Remessa = Pedido de Venda.",
+    "_comentario": "Bases do SAP: ZSD042 (remessas liberadas/bloqueadas para faturamento) e VL06O (remessas de saída, com status da saída de mercadorias). Detectadas pelas colunas; cruzam com o WMS pela Remessa = Pedido de Venda. VL06O: status = St.mov.mercadorias, data = Data SM (realizada se C, planejada se A); o Incoterm (FOB) vem da ZSD042.",
     "canais_distribuicao": { "24": "E-COMMERCE", "40": "LOJAS", "19": "GARANTIA" },
     "status": {
       "pendente": "0. Pendente de integração no WMS",
