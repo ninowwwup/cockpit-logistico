@@ -111,11 +111,15 @@ def base_anterior(dados: Path, ext) -> tuple:
 
 def processar_arquivo(caminho: Path, regras: dict, dados: Path) -> dict:
     """Processa uma exportação do WMS. A cubagem (Acompanhamento Saída por Nota Fiscal) é reconhecida pela
-    coluna 'Cubagem (m³)', não pelo nome do arquivo; qualquer outra vai para o fluxo do Acompanhamento Geral."""
+    coluna 'Cubagem (m³)' e as bases do SAP (ZSD042, VL06O) pelas suas colunas, não pelo nome do arquivo;
+    qualquer outra vai para o fluxo do Acompanhamento Geral."""
     conteudo = caminho.read_bytes()
     nome = caminho.name
-    if cockpit.detectar_tipo(conteudo, nome) == "cubagem":
+    tipo = cockpit.detectar_tipo(conteudo, nome)
+    if tipo == "cubagem":
         return processar_cubagem_arquivo(caminho, regras, dados)
+    if tipo.startswith("sap_"):
+        return processar_sap_arquivo(caminho, regras, dados)
     anterior, ext_ant = base_anterior(dados, cockpit.extrair_data_exportacao(nome))
     base, dash = cockpit.processar(conteudo, nome, regras, anterior=anterior, ext_anterior=ext_ant)
 
@@ -276,6 +280,124 @@ def reprocessar_cubagem(dados: Path, regras: dict) -> int:
     return len(brutas)
 
 
+# ----------------------------------------------------------------------------- SAP (ZSD042 e VL06O)
+# Fica numa árvore própria do histórico, ao lado da cubagem:
+#   data/historico_sap/AAAA-MM-DD/HHMM__<arquivo>/bruta.csv.gz   crua, sem nome do cliente, preço, recebedor e usuário
+#                                                 tratada.csv.gz  1 linha por remessa
+#                                                 meta.json       tipo (zsd042|vl06o), arquivo, extração, qualidade
+#   data/publicado/sap.json            as duas bases cruzadas com a última base do WMS
+#   data/publicado/historico_sap.json  índice das bases SAP importadas
+PASTA_SAP = "historico_sap"
+
+
+def processar_sap_arquivo(caminho: Path, regras: dict, dados: Path):
+    conteudo = caminho.read_bytes()
+    nome = caminho.name
+    tipo, bruto = cockpit.ler_sap(conteudo, nome)
+    chave = "zsd042" if tipo == "sap_zsd042" else "vl06o"
+    fn = cockpit.tratar_zsd042 if chave == "zsd042" else cockpit.tratar_vl06o
+    tratada, q, data_ext = fn(bruto, regras, nome)
+    ext = data_ext.strftime("%Y-%m-%dT%H:%M:%S")
+    pasta = dados / PASTA_SAP / ext[:10] / f"{ext[11:13]}{ext[14:16]}__{Path(nome).stem.replace('.csv', '')}"
+    pasta.mkdir(parents=True, exist_ok=True)
+
+    # base crua: repositório público, então cliente, preço, recebedor e usuário saem (mesmo se o robô já tirou)
+    bruta, nome_b = conteudo, nome
+    if regras.get("privacidade", {}).get("anonimizar_sap_na_bruta", True):
+        bruta, nome_b = cockpit.anonimizar_sap(conteudo, nome, regras=regras)
+    elif bruta[:2] == b"\x1f\x8b":
+        bruta = gzip.decompress(bruta)
+    nome_bruta = "bruta" + "".join(Path(nome_b.replace(".gz", "")).suffixes or [".csv"]) + ".gz"
+    for antiga in pasta.glob("bruta.*.gz"):
+        antiga.unlink()
+    with open(pasta / nome_bruta, "wb") as raw, gzip.GzipFile(fileobj=raw, mode="wb", mtime=0) as f:
+        f.write(bruta)
+    tratada.to_csv(pasta / "tratada.csv.gz", index=False, sep=";", encoding="utf-8-sig",
+                   compression={"method": "gzip", "mtime": 0})
+    salvar_json({"tipo": chave, "arquivo": nome.removesuffix(".gz"), "data_extracao": ext, "qualidade": q}, pasta / "meta.json")
+
+    pub = dados / "publicado"
+    idx_path = pub / "historico_sap.json"
+    idx = json.loads(idx_path.read_text("utf-8")) if idx_path.exists() else []
+    snap = {"tipo": chave, "data_extracao": ext,
+            "processado_em": datetime.now(cockpit.TZ_BR).strftime("%Y-%m-%dT%H:%M:%S"),
+            "arquivo": nome.removesuffix(".gz"), "enviado_por": os.environ.get("GITHUB_ACTOR", os.environ.get("USERNAME", "local")),
+            "linhas": q["linhas_lidas"], "remessas": q["remessas"]}
+    try:
+        snap["pasta"] = pasta.resolve().relative_to(RAIZ).as_posix()
+    except ValueError:
+        snap["pasta"] = pasta.as_posix()
+    idx = [s for s in idx if not (s["tipo"] == chave and s["data_extracao"] == ext)] + [snap]
+    idx.sort(key=lambda s: (s["data_extracao"], s["tipo"]))
+    salvar_json(idx, idx_path)
+
+    sap = recalcular_sap(dados, regras)
+    print(f"✔ {nome}: {chave.upper()}, {q['linhas_lidas']} linhas → {q['remessas']} remessas (extração {ext})")
+    return sap
+
+
+def ultima_sap(dados: Path, chave: str):
+    """(pasta, meta) da base SAP mais recente do tipo `chave` ('zsd042' ou 'vl06o'), ou None."""
+    for pasta in sorted((p.parent for p in (dados / PASTA_SAP).glob("*/*/tratada.csv.gz")), reverse=True):
+        try:
+            meta = json.loads((pasta / "meta.json").read_text("utf-8"))
+        except Exception:
+            continue
+        if meta.get("tipo") == chave:
+            return pasta, meta
+    return None
+
+
+def wms_publicado(dados: Path):
+    """Última base do WMS publicada (dashboard + todos os pedidos da base tratada) no formato do cruzamento SAP."""
+    arq = dados / "publicado" / "dashboard.json"
+    if not arq.exists():
+        return None
+    try:
+        dash = json.loads(arq.read_text("utf-8"))
+    except Exception:
+        return None
+    tratada = None
+    bt = dados / "publicado" / "base_tratada.csv.gz"
+    if bt.exists():
+        try:
+            tratada = cockpit.ler_tratada(bt.read_bytes())
+        except Exception:
+            tratada = None
+    return cockpit.wms_para_sap(dash, tratada)
+
+
+def recalcular_sap(dados: Path, regras: dict):
+    """Cruza a ZSD042 e a VL06O mais recentes guardadas com a última base do WMS e grava publicado/sap.json.
+    Roda quando chega base SAP nova e quando chega base principal nova (ou regras novas)."""
+    bases = {}
+    for chave in ("zsd042", "vl06o"):
+        achada = ultima_sap(dados, chave)
+        if achada:
+            pasta, meta = achada
+            bases[chave] = {"df": cockpit.ler_tratada_sap((pasta / "tratada.csv.gz").read_bytes()),
+                            "meta": {k: meta.get(k) for k in ("arquivo", "data_extracao", "qualidade")}}
+    if not bases:
+        return None
+    sap = cockpit.montar_sap(bases.get("zsd042"), bases.get("vl06o"), wms_publicado(dados), regras)
+    salvar_json(sap, dados / "publicado" / "sap.json")
+    return sap
+
+
+def reprocessar_sap(dados: Path, regras: dict) -> int:
+    """Reaplica as regras atuais em todas as bases SAP cruas do histórico."""
+    import tempfile
+    brutas = sorted((dados / PASTA_SAP).glob("*/*/bruta.*.gz"))
+    (dados / "publicado" / "historico_sap.json").unlink(missing_ok=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        for b in brutas:
+            nome = b.parent.name.split("__", 1)[-1] + "".join(Path(b.name).suffixes[:-1])
+            orig = Path(tmp) / nome
+            orig.write_bytes(gzip.decompress(b.read_bytes()))
+            processar_sap_arquivo(orig, regras, dados)
+    return len(brutas)
+
+
 def reconstruir_ultima_bruta(dados: Path):
     """Recria o arquivo original a partir de data/historico/.../bruta.*.gz mais recente."""
     brutas = sorted((dados / "historico").glob("*/*/bruta.*.gz"))
@@ -304,6 +426,8 @@ def reprocessar_tudo(dados: Path, regras: dict) -> int:
             processar_arquivo(orig, regras, dados)
     reprocessar_cubagem(dados, regras)
     recalcular_cubagem(dados, regras)
+    reprocessar_sap(dados, regras)
+    recalcular_sap(dados, regras)
     return len(brutas)
 
 
@@ -373,6 +497,7 @@ def main():
     # base principal nova ou regras novas: refaz o cruzamento com a última cubagem guardada
     if arquivos or a.reprocessar_tudo:
         recalcular_cubagem(dados, regras)
+        recalcular_sap(dados, regras)
     if not arquivos:
         print("Nenhuma base nova em data/entrada/.")
     if a.build_site:
