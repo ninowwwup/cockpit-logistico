@@ -1230,8 +1230,9 @@ def montar_sap(zsd: dict | None, vl: dict | None, wms: dict | None, regras: dict
         sm = k.map(v["Status SM"]) if v is not None else pd.Series(None, index=t.index, dtype=object)
         t["SM"] = np.select([sm.eq("C"), sm.eq("A"), sm.notna() & ~sm.isin(["C", "A"]) & k.isin(v.index if v is not None else [])],
                             [smr["C"], smr["A"], "Sem status"], smr["sem"])
-        t["Data SM"] = k.map(v["Data SM"]) if v is not None else None
-        t["Saída Mercads."] = k.map(v["Data efetiva SM"]) if v is not None else None
+        dia = lambda s: s.map(lambda x: x[:10] if isinstance(x, str) else None)   # datas da SM sem horário
+        t["Data SM"] = dia(k.map(v["Data SM"])) if v is not None else None
+        t["Saída Mercads."] = dia(k.map(v["Data efetiva SM"])) if v is not None else None
         t["Centro VL06O"] = k.map(v["Centro SAP"]) if v is not None else None
         t["Depósito VL06O"] = k.map(v["Depósito SAP"]) if v is not None else None
         zi = z.drop_duplicates("Remessa", keep="last").set_index("Remessa") if z is not None else None
