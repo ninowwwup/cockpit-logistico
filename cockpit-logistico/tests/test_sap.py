@@ -378,3 +378,14 @@ def test_workflow_processa_sap_e_ignora_solicitacoes():
         paths = (wf.get("on") or wf.get(True))["push"]["paths"]
         assert not any("solicitacoes" in p for p in paths)
         assert any(p.endswith("data/entrada/**") for p in paths)       # SAP_*.csv chega em data/entrada
+
+
+def test_vl06o_xlsx_original_chega_ate_a_saida_de_mercadorias(regras):
+    """Importar base com o .xlsx original da VL06O: status pelo St.mov.mercadorias, data pela Data SM."""
+    w = wms(regras, [_transf(pedido="8000000001"), _transf(pedido="8000000002")])
+    xl = xlsx([vl("8000000001", "C", data_sm="2026-12-08"), vl("8000000002", "A", data_sm="2026-12-10")], COLS_VL)
+    tipo, _tratada, sap = cockpit.processar_sap(xl, "VL06O.xlsx", regras, w)
+    assert tipo == "sap_vl06o"
+    t = tab(sap["transferencias"]).set_index("Pedido de Venda")
+    assert (t.loc["8000000001", "SM"], t.loc["8000000001", "Saída Mercads."]) == ("Concluído", "2026-12-08")
+    assert t.loc["8000000002", "Data SM"] == "2026-12-10" and pd.isna(t.loc["8000000002", "Saída Mercads."])
