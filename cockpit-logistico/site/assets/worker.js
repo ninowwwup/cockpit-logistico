@@ -32,7 +32,7 @@ def _json(obj):
 def detectar(dados, nome):
     return cockpit.detectar_tipo(bytes(dados), nome)
 
-def rodar(dados, nome, ant=None, ext_ant=None, cub_json=None):
+def rodar(dados, nome, ant=None, ext_ant=None, cub_json=None, sap_json=None):
     anterior, ext = None, None
     if ant is not None and ext_ant:
         try:
@@ -51,7 +51,27 @@ def rodar(dados, nome, ant=None, ext_ant=None, cub_json=None):
             cub = _json(cockpit.recruzar_cubagem(json.loads(str(cub_json)), dash, REGRAS))
         except Exception:
             cub = None
-    return txt, csv, anon, nome_anon, cub
+    sap = None
+    if sap_json:  # já há ZSD042/VL06O na tela: refaz pendências e transferências com esta base do WMS
+        try:
+            sap = _json(cockpit.recruzar_sap(json.loads(str(sap_json)), cockpit.wms_para_sap(dash, base), REGRAS))
+        except Exception:
+            sap = None
+    return txt, csv, anon, nome_anon, cub, sap
+
+def rodar_sap(dados, nome, dash_json=None, tratada=None, sap_json=None):
+    # tratada = base tratada do WMS (para saber o que já está no WMS); dash = meta + transferências
+    dash = json.loads(str(dash_json)) if dash_json else None
+    base = None
+    if dash is not None and tratada is not None:
+        try:
+            base = cockpit.ler_tratada(bytes(tratada))
+        except Exception:
+            base = None
+    ant = json.loads(str(sap_json)) if sap_json else None
+    tipo, _tratada, sap = cockpit.processar_sap(bytes(dados), nome, REGRAS, cockpit.wms_para_sap(dash, base), ant)
+    anon, nome_anon = cockpit.anonimizar_sap(bytes(dados), nome, regras=REGRAS)
+    return tipo, _json(sap), anon, nome_anon
 
 def rodar_cubagem(dados, nome, dash_json=None):
     dash = json.loads(str(dash_json)) if dash_json else None
@@ -61,6 +81,16 @@ def rodar_cubagem(dados, nome, dash_json=None):
     return _json(res), anon, nome_anon
 `);
   return py;
+}
+
+// .xlsx precisa do openpyxl (pandas.read_excel): carregado sob demanda via micropip, só quando o arquivo é Excel
+let openpyxlPronto = null;
+function garanteOpenpyxl(py) {
+  openpyxlPronto ??= (async () => {
+    try { await py.loadPackage("micropip"); await py.pyimport("micropip").install("openpyxl"); }
+    catch (e) { await py.loadPackage("openpyxl"); }   // plano B: o pacote que já vem no Pyodide
+  })();
+  return openpyxlPronto;
 }
 
 // Base publicada no site (para o comparativo "o que mudou"). Falha = sem comparativo.
@@ -82,6 +112,8 @@ self.onmessage = async (e) => {
     pronto ??= iniciar();
     const [py, pub] = await Promise.all([pronto, basePublicada()]);
     self.postMessage({ tipo: "passo", i: 1 });
+    const cab = new Uint8Array(e.data.buf, 0, 2);
+    if (/\.xlsx?$/i.test(e.data.nome) || (cab[0] === 0x50 && cab[1] === 0x4b)) await garanteOpenpyxl(py);
     const dados = py.toPy(new Uint8Array(e.data.buf));
     self.postMessage({ tipo: "passo", i: 2 });
     const tipo = String(py.globals.get("detectar")(dados, e.data.nome));
@@ -90,6 +122,20 @@ self.onmessage = async (e) => {
       if (p && p.destroy) p.destroy();
       return a;
     };
+    if (tipo === "sap_zsd042" || tipo === "sap_vl06o") {
+      // ZSD042 / VL06O: cruza com a base do WMS na tela (tratada local ou, senão, a publicada)
+      const dash = e.data.dash || null;
+      let tr = null;
+      if (dash) tr = e.data.tratada ? py.toPy(new TextEncoder().encode(e.data.tratada)) : (pub ? py.toPy(pub.buf) : null);
+      const res = py.globals.get("rodar_sap")(dados, e.data.nome, dash, tr, e.data.sap || null);
+      self.postMessage({ tipo: "passo", i: 3 });
+      const [tp, sap, anonPy, nomeAnon] = res.toJs();
+      const anon = bytesDe(anonPy);
+      res.destroy(); dados.destroy(); if (tr) tr.destroy();
+      self.postMessage({ tipo: "ok", kind: "sap", tipo_sap: String(tp), sap, anon, nomeAnon: String(nomeAnon || e.data.nome),
+                         segundos: (performance.now() - t0) / 1000 });
+      return;
+    }
     if (tipo === "cubagem") {
       // exportação "Acompanhamento Saída por Nota Fiscal": cruza com a base principal que está na tela
       const res = py.globals.get("rodar_cubagem")(dados, e.data.nome, e.data.dash || null);
@@ -102,15 +148,15 @@ self.onmessage = async (e) => {
       return;
     }
     const ant = pub ? py.toPy(pub.buf) : null;
-    const res = py.globals.get("rodar")(dados, e.data.nome, ant, pub ? pub.ext : null, e.data.cub || null);
+    const res = py.globals.get("rodar")(dados, e.data.nome, ant, pub ? pub.ext : null, e.data.cub || null, e.data.sap || null);
     if (ant) ant.destroy();
     self.postMessage({ tipo: "passo", i: 3 });
-    const [dash, csv, anonPy, nomeAnon, cub] = res.toJs();
+    const [dash, csv, anonPy, nomeAnon, cub, sap] = res.toJs();
     // base crua com a coluna Destinatário em branco (é a que vai para o GitHub)
     const anon = bytesDe(anonPy);
     res.destroy(); dados.destroy();
     self.postMessage({ tipo: "ok", kind: "base", dash, csv: "﻿" + csv, anon, nomeAnon: String(nomeAnon || e.data.nome),
-                       cub: cub || null, segundos: (performance.now() - t0) / 1000 });
+                       cub: cub || null, sap: sap || null, segundos: (performance.now() - t0) / 1000 });
   } catch (err) {
     const msg = String(err.message || err);
     const util = msg.split("\n").filter((l) => l.trim()).pop();

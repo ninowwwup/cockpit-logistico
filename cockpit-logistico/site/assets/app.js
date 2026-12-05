@@ -12,6 +12,8 @@ const S = {
   cub: null,              // cubagem.json (publicado ou importado)
   cubLocal: null,         // { arquivo: File, anon, nomeAnon } quando a cubagem importada ainda não foi publicada
   sub: "desempenho",      // sub-aba de Transportadoras
+  sap: null,              // sap.json (publicado ou importado): ZSD042 e VL06O cruzadas com o WMS
+  sapLocal: [],           // bases SAP importadas e ainda não publicadas: { tipo, arquivo, anon, nomeAnon, nomeEnvio }
   ped: { busca: "", status: "TODOS", prazo: "TODOS", mud: "TODOS", transp: "TODOS", wms: "TODOS", corte: false, ord: "idade", dir: -1, pag: 0 },
 };
 const $ = (s, el = document) => el.querySelector(s);
@@ -37,6 +39,9 @@ const pad = (n) => String(n).padStart(2, "0");
 const fmtDataHora = (iso) => { if (!iso) return "–"; const p = partesBR(dtBR(iso)); return `${pad(p.d)}/${pad(p.m + 1)} ${pad(p.h)}:${pad(p.mi)}`; };
 const fmtDiaCurto = (ymd) => { const [a, m, d] = ymd.split("-"); return `${pad(+d)}/${MES[+m - 1]}`; };
 const fmtDiaLongo = (ymd) => { const [a, m, d] = ymd.split("-"); return `${d}/${m}/${a}`; };
+const fmtDataHoraCompleta = (iso) => { if (!iso) return ""; const p = partesBR(dtBR(iso)); return `${pad(p.d)}/${pad(p.m + 1)}/${p.a} ${pad(p.h)}:${pad(p.mi)}`; };
+const fmtDiaISO = (iso) => (iso ? fmtDiaLongo(String(iso).slice(0, 10)) : "");
+const chaveDoc = (s) => String(s ?? "").trim().replace(/\.0+$/, "").replace(/^0+/, "");   // Remessa SAP = Pedido de Venda do WMS
 const fmtHoras = (h) => {
   if (h == null) return "–";
   if (h < 1) return `${Math.round(h * 60)} min`;
@@ -154,6 +159,24 @@ async function atualizaCubPublicada() {
   // só troca em silêncio se for coerente com a base na tela (mesma principal) ou uma cubagem nova
   if ((c.meta.principal && c.meta.principal.data_extracao === S.dash.meta.data_extracao) || !S.cub || c.meta.data_extracao !== S.cub.meta.data_extracao) { S.cub = c; render(); }
 }
+// SAP (ZSD042 + VL06O): arquivo à parte, atualizado pelo robô ou por importação. Não existir não é erro.
+async function buscaSap() {
+  try { const r = await fetch("data/sap.json", { cache: "no-store" }); return r.ok ? await r.json() : null; } catch { return null; }
+}
+async function atualizaSapPublicada() {
+  if (S.origem !== "publicado" || S.sapLocal.length || !S.dash) return;
+  const s = await buscaSap();
+  if (!s || (S.sap && s.meta.processado_em === S.sap.meta.processado_em)) return;
+  S.sap = s; render();
+}
+function atualizaSeloSap() {
+  const el = $("#sap-selo");
+  const m = S.sap && S.sap.meta;
+  el.hidden = !m || !(m.zsd042 || m.vl06o);
+  if (el.hidden) return;
+  const q = (x, nome) => (x ? `${nome} extraída ${fmtDataHora(x.data_extracao)}` : `${nome} –`);
+  el.textContent = `SAP: ${q(m.zsd042, "ZSD042")} · ${q(m.vl06o, "VL06O")}${S.sapLocal.length ? " (local)" : ""}`;
+}
 function atualizaSeloCub() {
   const el = $("#cub-selo");
   el.hidden = !S.cub;
@@ -173,8 +196,9 @@ async function carregaPublicado(silencioso = false) {
     S.historico = r2.ok ? await r2.json() : [];
     S.publicadoExtracao = dash.meta.data_extracao;
     if (silencioso) return dash;
-    S.origem = "publicado"; S.local = null; S.cubLocal = null;
+    S.origem = "publicado"; S.local = null; S.cubLocal = null; S.sapLocal = [];
     S.cub = await buscaCubagem();
+    S.sap = await buscaSap();
     prepara(dash);
     render();
   } catch (e) {
@@ -410,7 +434,7 @@ function linhas(cont, { xs, rotX, series, formatoY = fmt, nomeX = (x) => x, maxY
 }
 
 // ============================================================ VISÃO GERENCIAL
-function kpi({ rotulo, valor, det = "", hero = false, delta = null }) {
+function kpi({ rotulo, valor, det = "", hero = false, delta = null, acao = null }) {
   let d = "";
   if (delta) {
     const { v, bomSeSobe, rot, fmtV = (x) => nf.format(x) } = delta;
@@ -420,7 +444,8 @@ function kpi({ rotulo, valor, det = "", hero = false, delta = null }) {
       d = `<span class="delta ${cls}">${seta} ${v > 0 ? "+" : ""}${fmtV(v)}</span> ${rot}`;
     }
   }
-  return `<div class="kpi ${hero ? "hero" : ""}"><div class="rotulo">${rotulo}</div><div class="valor">${valor}</div><div class="det">${d || det}</div></div>`;
+  const abre = acao ? `<div class="kpi ${hero ? "hero" : ""} clicavel" role="button" tabindex="0" data-acao="${acao}"` : `<div class="kpi ${hero ? "hero" : ""}"`;
+  return `${abre}><div class="rotulo">${rotulo}</div><div class="valor">${valor}</div><div class="det">${d || det}</div></div>`;
 }
 
 function anteriorHistorico() {
@@ -801,6 +826,7 @@ function renderPivots(cont, modo) {
         <tbody>${p.linhas.map((l) => `<tr><td>${fmtDiaCurto(l.d)}</td>${l.v.map((v) => `<td class="cel" ${heat(v)}>${v ? fmt(v) : ""}</td>`).join("")}<td class="tot">${fmt(l.v.reduce((a, b) => a + b, 0))}</td></tr>`).join("")}
         <tr class="tot"><td>Total Geral</td>${p.totCol.map((v) => `<td>${fmt(v)}</td>`).join("")}<td>${fmt(p.total)}</td></tr></tbody>
       </table></div>` : `<div class="vazio">Nenhum pedido em aberto neste canal.</div>`}
+      ${modo === "cockpit" ? sapLinhaPivot(c) : ""}
       <div class="pivot-rodape">Depósitos: ${p.deps.join(", ") || "–"} · data = ${S.dash.regras.coluna_data_acompanhamento || "Cadastrada em"} · base extraída em ${fmtDataHora(S.dash.meta.data_extracao)}</div>
     </section>`;
   }).join("");
@@ -1105,7 +1131,7 @@ function renderPedidos() {
   const l = pedidosFiltrados(), porPag = 100, pags = Math.max(1, Math.ceil(l.length / porPag));
   S.ped.pag = Math.min(S.ped.pag, pags - 1);
   const pg = l.slice(S.ped.pag * porPag, (S.ped.pag + 1) * porPag);
-  $("#ped-sub").textContent = `${fmt(l.length)} pedidos · idade calculada até a extração (${fmtDataHora(S.dash.meta.data_extracao)})`;
+  $("#ped-sub").innerHTML = `${fmt(l.length)} pedidos · idade calculada até a extração (${fmtDataHora(S.dash.meta.data_extracao)})${sapPendentesTexto(S.filtros.canal)}`;
   const cel = (p, k) => {
     const v = p[k];
     if (k === "limite") return `<td>${prazoPill(p)}</td>`;
@@ -1145,13 +1171,90 @@ $("#t-pedidos").addEventListener("keydown", (e) => {
   if (lin && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); abrePedido(S.ped.pagina[+lin.dataset.i]); }
 });
 
+// ============================================================ SAP: dados derivados do sap.json
+const SAP_ST_PADRAO = { pendente: "0. Pendente de integração no WMS", bloqueada: "Bloqueada no SAP", fora_periodo: "Fora do período da base WMS", no_wms: "Integrada no WMS", sem_base_wms: "Sem base WMS para cruzar" };
+const SAP_SM_PADRAO = { C: "Concluído", A: "Aberto (não faturado)", sem: "Sem VL06O" };
+const sapStatus = () => ({ ...SAP_ST_PADRAO, ...((S.sap && S.sap.meta.config && S.sap.meta.config.status) || {}) });
+const sapSm = () => ({ ...SAP_SM_PADRAO, ...((S.sap && S.sap.meta.config && S.sap.meta.config.status_sm) || {}) });
+let sapMemo = null;
+function sapD() {
+  if (!S.sap) return null;
+  if (sapMemo && sapMemo.fonte === S.sap) return sapMemo;
+  const m = { fonte: S.sap, rem: [], resumo: [], mapa: [], tf: new Map(), cfg: S.sap.meta.config || {} };
+  const z = S.sap.zsd042;
+  if (z && S.sap.meta.zsd042) {
+    const ref = dtBR(S.sap.meta.zsd042.data_extracao).getTime();
+    m.rem = objs(z.remessas);
+    m.rem.forEach((r) => { r.idade = r["Criada em"] ? (ref - dtBR(r["Criada em"]).getTime()) / 3600e3 : null; r.inc = r.Incoterm || null; });
+    m.resumo = objs(z.resumo);
+    m.mapa = z.mapa_centros ? objs(z.mapa_centros) : [];
+  }
+  if (S.sap.transferencias) objs(S.sap.transferencias).forEach((t) => m.tf.set(t.Chave, t));
+  return (sapMemo = m);
+}
+// resumo (canal × situação) respeitando o filtro de canal
+function sapContagem(canal) {
+  const sd = sapD(), st = sapStatus();
+  const out = { pend: 0, bloq: 0, fora: 0, ok: 0, semBase: 0 };
+  if (!sd) return out;
+  for (const r of sd.resumo) {
+    if (canal !== "TODOS" && r.Canal !== canal) continue;
+    const k = r["Status SAP"] === st.pendente ? "pend" : r["Status SAP"] === st.bloqueada ? "bloq" : r["Status SAP"] === st.fora_periodo ? "fora" : r["Status SAP"] === st.no_wms ? "ok" : "semBase";
+    out[k] += r.remessas;
+  }
+  return out;
+}
+function sapLinhaPivot(canal) {
+  const sd = sapD();
+  if (!sd || !S.sap.zsd042) return "";
+  const c = sapContagem(canal);
+  return `<div class="pivot-rodape pivot-sap">SAP: <b>${fmt(c.pend)}</b> pendente${c.pend === 1 ? "" : "s"} de integração no WMS · <b>${fmt(c.bloq)}</b> bloqueada${c.bloq === 1 ? "" : "s"} no SAP · <a href="#sap" data-sap-canal="${esc(canal)}">ver remessas</a></div>`;
+}
+function sapPendentesTexto(canal) {
+  const sd = sapD();
+  if (!sd || !S.sap.zsd042 || !S.sap.zsd042.cobertura.cruzado_com_wms) return "";
+  const c = sapContagem(canal);
+  return c.pend ? ` · <a href="#sap" data-sap-canal="${esc(canal)}">${fmt(c.pend)} remessa${c.pend === 1 ? "" : "s"} liberada${c.pend === 1 ? "" : "s"} no SAP ainda não ${c.pend === 1 ? "chegou" : "chegaram"} ao WMS</a>` : "";
+}
+document.addEventListener("click", (e) => {
+  const a = e.target.closest("a[data-sap-canal]");
+  if (!a) return;
+  e.preventDefault();
+  if (a.dataset.sapCanal) S.filtros = { canal: a.dataset.sapCanal, centro: "TODOS", deposito: "TODOS" };
+  montaFiltros();
+  $('.abas button[data-aba="sap"]').click();
+});
+
 // ============================================================ TRANSFERÊNCIAS (O PROPRIO)
-const TF = { busca: "", sit: "ABERTAS", ord: "idade", dir: -1, pagina: [] };
+const TF = { busca: "", sit: "ABERTAS", inc: "TODOS", sm: "TODOS", ord: "idade", dir: -1, pagina: [], filtrada: [] };
 const filtraTf = (arr) => arr.filter((r) =>
   (S.filtros.centro === "TODOS" || r.Centro === S.filtros.centro) &&
   (S.filtros.deposito === "TODOS" || r["Depósito"] === S.filtros.deposito));
+const SM_COR = { C: "var(--good)", A: "var(--warning)", S: "var(--axis)" };
+const DICA_SAIDA = "A VL06O exportada hoje não traz a data efetiva da saída de mercadorias (a coluna 'Data SM' é a data planejada). Esta coluna é preenchida assim que o layout da VL06O incluir a data efetiva da SM.";
+const DICA_CRIADA = "Data de criação da remessa no SAP: vem da VL06O quando o layout a traz e, se não, da ZSD042 (pela Remessa).";
+const DICA_INC = "Incoterm da remessa: vem da VL06O quando o layout traz a coluna e, se não, da ZSD042 (pela Remessa).";
+
+// cruza cada transferência do WMS (Pedido de Venda) com a remessa do SAP: SM, data, destino, incoterm
+function cruzaTransfSap() {
+  const sd = sapD(), smr = sapSm();
+  const cod = { [smr.C]: "C", [smr.A]: "A" };
+  for (const t of T.transf) {
+    const s = sd ? sd.tf.get(chaveDoc(t["Pedido de Venda"])) : null;
+    t.sm = s ? (cod[s.SM] || "S") : null;
+    t.smTxt = s ? s.SM : null;
+    t.dataSm = s ? s["Data SM"] : null; t.saida = s ? s["Saída Mercads."] : null; t.criada = s ? s["Criada em"] : null;
+    t.fonteCriada = s ? s["Fonte criação"] : null;
+    t.inc = s ? s.Incoterm : null; t.fob = !!(s && s.FOB); t.fonteInc = s ? s["Fonte incoterm"] : null;
+    t.centroVl = s ? s["Centro VL06O"] : null; t.depVl = s ? s["Depósito VL06O"] : null;
+    t.destino = t.centroVl ? `${t.centroVl} / ${t.depVl ?? "–"}` : null;
+  }
+  return sd;
+}
 function renderTransf() {
   if (!S.dash.transferencias) { $("#t-tf").innerHTML = `<div class="vazio">Transferências não publicadas nesta base. Reprocesse com o pipeline atual.</div>`; $("#tf-kpis").innerHTML = ""; return; }
+  cruzaTransfSap();
+  const vl = S.sap && S.sap.meta.vl06o, colsVl = (vl && vl.colunas) || {};
   const st = S.dash.regras.status_no_acompanhamento;
   const todas = filtraTf(T.transf);
   const abertas = todas.filter((t) => st.includes(t["Status Cockpit"]));
@@ -1159,8 +1262,18 @@ function renderTransf() {
   const expHoje = exp.filter((t) => t["Expedido em"] && t["Expedido em"].slice(0, 10) === T.hoje).length;
   const op = abertas.filter((t) => st.slice(0, 4).includes(t["Status Cockpit"]));
   const velha = op.reduce((m, t) => Math.max(m, t.idade), 0);
+  const nC = todas.filter((t) => t.sm === "C").length, nA = todas.filter((t) => t.sm === "A").length, nS = todas.filter((t) => t.sm === "S").length;
+  const nFob = todas.filter((t) => t.fob).length;
+  const periodoVl = vl && vl.data_sm_min ? ` · VL06O cobre a Data SM de ${fmtDiaISO(vl.data_sm_min)} a ${fmtDiaISO(vl.data_sm_max)}` : "";
+  const kSm = vl
+    ? kpi({ rotulo: "Concluídas × Pendentes", valor: `${fmt(nC)} × ${fmt(nA)}`, det: `saída de mercadorias concluída × aberta (não faturada) · ${fmt(nS)} sem VL06O${periodoVl}` })
+    : kpi({ rotulo: "Concluídas × Pendentes", valor: "–", det: "VL06O ainda não importada: use Extração SAP ou Importar base" });
+  const kFob = kpi({ rotulo: "Transferências FOB", valor: S.sap ? fmt(nFob) : "–", acao: "fob",
+    det: !S.sap ? "sem dados do SAP: importe a ZSD042 ou a VL06O" : colsVl.incoterm ? "Incoterm da VL06O · clique para ver a lista" : "Incoterm da ZSD042, pela Remessa (a VL06O não traz Incoterm) · clique para ver a lista" });
   $("#tf-kpis").innerHTML = [
     kpi({ rotulo: "Transferências em aberto", valor: fmt(abertas.length), hero: true, det: `${fmt(op.length)} ainda não faturadas · ${fmt(abertas.length - op.length)} faturadas aguardando coleta` }),
+    kSm,
+    kFob,
     kpi({ rotulo: "Expedidas hoje", valor: fmt(expHoje), det: `${fmt(exp.length)} expedidas na base` }),
     kpi({ rotulo: "Mais antiga não faturada", valor: op.length ? fmtHoras(velha) : "–", det: "desde o cadastro" }),
     kpi({ rotulo: "Total na base", valor: fmt(todas.length), det: (() => { const r = todas.filter((t) => t.Tipo === "Retirada pelo cliente").length;
@@ -1176,38 +1289,78 @@ function renderTransf() {
       { nome: "Expedidas", cor: "var(--good)", valores: origens.map((o) => exp.filter((t) => `${t.Centro} / ${t["Depósito"]}` === o).length) },
     ],
   });
+  renderTfDestino(todas, abertas, exp);
+  // filtros da lista que dependem dos dados
+  const incs = [...new Set(todas.map((t) => t.inc).filter(Boolean))].sort();
+  if (TF.inc !== "TODOS" && TF.inc !== "(sem)" && !incs.includes(TF.inc)) incs.push(TF.inc);
+  $("#tf-inc").innerHTML = `<option value="TODOS">Qualquer incoterm</option>${incs.map((i) => `<option ${i === TF.inc ? "selected" : ""}>${esc(i)}</option>`).join("")}<option value="(sem)" ${TF.inc === "(sem)" ? "selected" : ""}>Sem incoterm</option>`;
+  $("#tf-inc").title = DICA_INC;
+  $("#tf-sm").innerHTML = [["TODOS", "Qualquer status da SM"], ["C", "SM concluída"], ["A", "SM aberta (não faturada)"], ["S", "Sem VL06O"]]
+    .map(([v, r]) => `<option value="${v}" ${v === TF.sm ? "selected" : ""}>${r}</option>`).join("");
   renderTfLista(todas, abertas, exp);
 }
-function renderTfLista(todas, abertas, exp) {
+// "Por origem" com o destino: centro/depósito da VL06O de cada remessa (origem → destino)
+function renderTfDestino(todas, abertas, exp) {
+  const cont = $("#t-tf-destino");
+  if (!S.sap || !S.sap.meta.vl06o) { cont.innerHTML = `<p class="nota">O destino de cada remessa (centro e depósito) vem da VL06O. Importe-a ou use Extração SAP para ver origem → destino.</p>`; return; }
+  const m = new Map();
+  for (const t of todas) {
+    const k = `${t.Centro} / ${t["Depósito"]}→${t.destino || "(sem VL06O)"}`;
+    const x = m.get(k) || { o: `${t.Centro} / ${t["Depósito"]}`, d: t.destino || "(sem VL06O)", ab: 0, ex: 0, n: 0 };
+    x.n++; if (st5(t)) x.ab++; if (t["Status Cockpit"] === "6. Expedido") x.ex++;
+    m.set(k, x);
+  }
+  const l = [...m.values()].sort((a, b) => b.n - a.n || a.o.localeCompare(b.o));
+  cont.innerHTML = `<div class="tabela-wrap" style="max-height:260px"><table class="t"><thead><tr><th>Origem</th><th>Destino (VL06O)</th><th class="num">Em aberto</th><th class="num">Expedidas</th><th class="num">Total</th></tr></thead><tbody>${
+    l.map((x) => `<tr><td>${esc(x.o)}</td><td ${x.d.startsWith("(") ? 'class="vazio-cel"' : ""}>→ ${esc(x.d)}</td><td class="num">${fmt(x.ab)}</td><td class="num">${fmt(x.ex)}</td><td class="num">${fmt(x.n)}</td></tr>`).join("")}</tbody></table></div>`;
+  function st5(t) { return S.dash.regras.status_no_acompanhamento.includes(t["Status Cockpit"]); }
+}
+const smPill = (t) => (t.sm ? `<span class="pill" title="Status da saída de mercadorias na VL06O"><i style="background:${SM_COR[t.sm]}"></i>${esc(t.smTxt)}</span>` : "–");
+function tfFiltrada(todas, abertas, exp) {
   const q = TF.busca.trim().toUpperCase();
-  let l = (TF.sit === "ABERTAS" ? abertas : TF.sit === "EXPEDIDAS" ? exp : todas).filter((t) => !q ||
-    [t["Pedido de Venda"], t["Nota Fiscal"], t["Destinatário"], t.Onda, t.Carga, t["Status WMS"]].some((v) => String(v ?? "").toUpperCase().includes(q)));
-  l = [...l].sort((a, b) => (a[TF.ord] > b[TF.ord] ? 1 : a[TF.ord] < b[TF.ord] ? -1 : 0) * TF.dir);
+  let l = (TF.sit === "ABERTAS" ? abertas : TF.sit === "EXPEDIDAS" ? exp : todas).filter((t) =>
+    (!q || [t["Pedido de Venda"], t["Nota Fiscal"], t.Carga, t["Status WMS"]].some((v) => String(v ?? "").toUpperCase().includes(q))) &&
+    (TF.inc === "TODOS" || (TF.inc === "(sem)" ? !t.inc : t.inc === TF.inc)) &&
+    (TF.sm === "TODOS" || t.sm === TF.sm));
+  return [...l].sort((a, b) => (a[TF.ord] > b[TF.ord] ? 1 : a[TF.ord] < b[TF.ord] ? -1 : 0) * TF.dir);
+}
+function renderTfLista(todas, abertas, exp) {
+  const l = tfFiltrada(todas, abertas, exp);
+  TF.filtrada = l;
   TF.pagina = l.slice(0, 300);
-  $("#tf-sub").textContent = `${fmt(l.length)} transferências${l.length > 300 ? " · mostrando as 300 primeiras" : ""} · toque para ver a linha do tempo`;
+  const filtros = [TF.inc !== "TODOS" ? (TF.inc === "(sem)" ? "sem incoterm" : `incoterm ${TF.inc}`) : "", TF.sm !== "TODOS" ? "SM filtrada" : ""].filter(Boolean).join(" · ");
+  $("#tf-sub").textContent = `${fmt(l.length)} transferências${filtros ? ` (${filtros})` : ""}${l.length > 300 ? " · mostrando as 300 primeiras (o CSV leva todas)" : ""} · toque para ver a linha do tempo`;
   if (CELULAR.matches) {
     $("#t-tf").innerHTML = `<div class="ped-cards">${TF.pagina.map((t, i) => `<div class="ped-card" role="button" tabindex="0" data-i="${i}">
       <div class="l1"><b>${esc(t["Pedido de Venda"])}</b><span>${fmtHoras(t.idade)}</span></div>
-      <div class="l2"><span>${esc(t["Status Cockpit"])}</span><span>${esc(t.Centro)} / ${esc(t["Depósito"])}</span></div>
-      <div class="l3"><span>${t.Tipo === "Retirada pelo cliente" ? "Retirada pelo cliente" : esc(t["Destinatário"] ?? "sem destinatário")}</span><span>parado ${fmtHoras(t.parado)}</span></div></div>`).join("") || `<div class="vazio">Nenhuma transferência encontrada</div>`}</div>`;
+      <div class="l2"><span>${esc(t["Status Cockpit"])}</span><span>${esc(t.Centro)} / ${esc(t["Depósito"])}${t.destino ? ` → ${esc(t.destino)}` : ""}</span></div>
+      <div class="l3"><span>${t.Carga ? `Carga ${esc(t.Carga)}` : "sem carga"}${t.smTxt ? ` · SM ${esc(t.smTxt)}` : ""}${t.inc ? ` · ${esc(t.inc)}` : ""}</span><span>parado ${fmtHoras(t.parado)}</span></div></div>`).join("") || `<div class="vazio">Nenhuma transferência encontrada</div>`}</div>`;
     return;
   }
-  const cols = [["Pedido de Venda", "Pedido"], ["Tipo", "Tipo"], ["Centro", "Centro"], ["Depósito", "Dep."], ["Destinatário", "Destinatário"],
-    ["Status Cockpit", "Etapa"], ["Status WMS", "Status WMS"], ["Onda", "Onda"], ["Qtde Volume", "Vol."], ["Cadastrada em", "Cadastro"],
-    ["Expedido em", "Expedido"], ["idade", "Idade"], ["parado", "Sem movimento"]];
+  const cols = [["Pedido de Venda", "Pedido"], ["Tipo", "Tipo"], ["Centro", "Centro"], ["Depósito", "Dep."], ["destino", "Destino (VL06O)"],
+    ["Status Cockpit", "Etapa"], ["Status WMS", "Status WMS"], ["Carga", "Carga"], ["Qtde Volume", "Vol."], ["Cadastrada em", "Cadastro"],
+    ["Expedido em", "Expedido"], ["sm", "SM (VL06O)"], ["dataSm", "Data SM"], ["saida", "Saída Mercads."], ["criada", "Remessa criada"], ["inc", "Incoterm"],
+    ["idade", "Idade"], ["parado", "Sem movimento"]];
+  const dicas = { saida: DICA_SAIDA, criada: DICA_CRIADA, inc: DICA_INC, destino: "Centro / depósito da remessa na VL06O (destino da transferência).", dataSm: "Data planejada da saída de mercadorias (VL06O).", sm: "C = concluída; A = aberta (ainda não faturada); sem VL06O = remessa não está na VL06O extraída." };
   const num = ["Qtde Volume", "idade", "parado"];
+  const colsVl = (S.sap && S.sap.meta.vl06o && S.sap.meta.vl06o.colunas) || {};
   const cel = (t, k) => {
     const v = t[k];
     if (k === "idade") return `<td class="num">${t["Expedido em"] ? "–" : fmtHoras(v)}</td>`;
     if (k === "parado") return `<td class="num">${t["Expedido em"] ? "–" : fmtHoras(v)}</td>`;
     if (k === "Cadastrada em" || k === "Expedido em") return `<td>${v ? fmtDataHora(v) : "–"}</td>`;
+    if (k === "criada") return `<td title="${esc(t.criada ? `Fonte: ${t.fonteCriada || (colsVl.data_criacao ? "VL06O" : "ZSD042")}` : "Sem data de criação da remessa")}">${v ? fmtDataHora(v) : "–"}</td>`;
+    if (k === "dataSm") return `<td>${v ? fmtDiaISO(v) : "–"}</td>`;
+    if (k === "saida") return v ? `<td>${fmtDiaISO(v)}</td>` : `<td class="vazio-cel" title="${esc(colsVl.data_efetiva_sm ? "Sem data efetiva para esta remessa" : DICA_SAIDA)}">–</td>`;
+    if (k === "sm") return `<td>${smPill(t)}</td>`;
+    if (k === "inc") return `<td ${t.fob ? 'style="font-weight:600"' : ""} title="${esc(t.fonteInc ? `Fonte: ${t.fonteInc}` : "Sem incoterm")}">${esc(v ?? "–")}</td>`;
+    if (k === "destino") return `<td>${v ? esc(v) : "–"}</td>`;
     if (k === "Qtde Volume") return `<td class="num">${fmt(v)}</td>`;
-    if (k === "Destinatário" && v == null) return `<td class="vazio-cel">${t.Tipo === "Retirada pelo cliente" ? "cliente (não publicado)" : "não informado"}</td>`;
-    if (k === "Destinatário" || k === "Status Cockpit") return `<td class="corta" title="${esc(v ?? "")}">${esc(v ?? "")}</td>`;
+    if (k === "Status Cockpit") return `<td class="corta" title="${esc(v ?? "")}">${esc(v ?? "")}</td>`;
     return `<td>${esc(v ?? "")}</td>`;
   };
   $("#t-tf").innerHTML = `<div class="tabela-wrap" style="max-height:560px"><table class="t"><thead><tr>${cols.map(([k, r]) =>
-    `<th data-ord="${k}" class="${num.includes(k) ? "num" : ""}">${r}${TF.ord === k ? (TF.dir > 0 ? " ▲" : " ▼") : ""}</th>`).join("")}</tr></thead>
+    `<th data-ord="${k}" class="${num.includes(k) ? "num" : ""}" ${dicas[k] ? `title="${esc(dicas[k])}"` : ""}>${r}${TF.ord === k ? (TF.dir > 0 ? " ▲" : " ▼") : ""}</th>`).join("")}</tr></thead>
     <tbody>${TF.pagina.map((t, i) => `<tr class="clicavel" tabindex="0" data-i="${i}" aria-label="Ver detalhe da transferência ${esc(t["Pedido de Venda"])}">${cols.map(([k]) => cel(t, k)).join("")}</tr>`).join("")
       || `<tr><td colspan="${cols.length}" class="vazio">Nenhuma transferência encontrada</td></tr>`}</tbody></table></div>`;
 }
@@ -1224,6 +1377,150 @@ $("#t-tf").addEventListener("keydown", (e) => {
 let tTf;
 $("#tf-busca").oninput = (e) => { clearTimeout(tTf); tTf = setTimeout(() => { TF.busca = e.target.value; renderTransf(); }, 180); };
 $("#tf-sit").onchange = (e) => { TF.sit = e.target.value; renderTransf(); };
+$("#tf-inc").onchange = (e) => { TF.inc = e.target.value; renderTransf(); };
+$("#tf-sm").onchange = (e) => { TF.sm = e.target.value; renderTransf(); };
+// card FOB: abre (ou limpa) a lista só com as remessas FOB, com a data de criação
+function filtraFob() {
+  const ativo = TF.inc === "FOB";
+  TF.inc = ativo ? "TODOS" : "FOB"; TF.sit = "TODAS"; TF.sm = "TODOS"; TF.busca = ""; $("#tf-busca").value = ""; $("#tf-sit").value = "TODAS";
+  if (!ativo) { TF.ord = "criada"; TF.dir = -1; }
+  renderTransf();
+  if (!ativo) $("#t-tf").scrollIntoView({ behavior: "smooth", block: "start" });
+}
+$("#tf-kpis").addEventListener("click", (e) => { if (e.target.closest('[data-acao="fob"]')) filtraFob(); });
+$("#tf-kpis").addEventListener("keydown", (e) => { if ((e.key === "Enter" || e.key === " ") && e.target.closest('[data-acao="fob"]')) { e.preventDefault(); filtraFob(); } });
+// exporta a lista filtrada (todas as linhas, não só as 300 da tela): ; UTF-8 com BOM, datas dd/mm/aaaa
+$("#tf-csv").onclick = () => {
+  if (!S.dash || !S.dash.transferencias) return;
+  const dh = (v) => (v ? fmtDataHoraCompleta(v) : ""), d = (v) => (v ? fmtDiaISO(v) : "");
+  const col = [
+    ["Pedido (Remessa)", (t) => t["Pedido de Venda"]], ["Tipo", (t) => t.Tipo], ["Centro origem", (t) => t.Centro], ["Depósito origem", (t) => t["Depósito"]],
+    ["Centro destino (VL06O)", (t) => t.centroVl ?? ""], ["Depósito destino (VL06O)", (t) => t.depVl ?? ""],
+    ["Etapa", (t) => t["Status Cockpit"]], ["Status WMS", (t) => t["Status WMS"]], ["Carga", (t) => t.Carga ?? ""], ["Transportadora", (t) => t.Transportadora ?? ""],
+    ["Volumes", (t) => t["Qtde Volume"]], ["Cadastro (WMS)", (t) => dh(t["Cadastrada em"])], ["Expedido (WMS)", (t) => dh(t["Expedido em"])],
+    ["SM (VL06O)", (t) => t.smTxt ?? ""], ["Data SM", (t) => d(t.dataSm)], ["Saída de mercadorias", (t) => d(t.saida)], ["Remessa criada em", (t) => dh(t.criada)],
+    ["Incoterm", (t) => t.inc ?? ""], ["Fonte do incoterm", (t) => t.fonteInc ?? ""],
+    ["Idade (h)", (t) => (t["Expedido em"] ? "" : nf1.format(t.idade))], ["Sem movimento (h)", (t) => (t["Expedido em"] ? "" : nf1.format(t.parado))],
+  ];
+  const l = TF.filtrada || [];
+  baixaCsv([col.map(([r]) => r), ...l.map((t) => col.map(([, f]) => f(t)))], `transferencias_${T.hoje}.csv`);
+  toast(`${fmt(l.length)} transferências exportadas.`);
+};
+
+// ============================================================ SAP: INTEGRAÇÃO (ZSD042)
+const SAPL = { busca: "", status: "TODOS", inc: "TODOS", ord: "idade", dir: -1, pagina: [], filtrada: [] };
+const SAP_COR = (k) => ({ pendente: "var(--critical)", bloqueada: "var(--warning)", fora_periodo: "var(--axis)", no_wms: "var(--good)", sem_base_wms: "var(--axis)" }[k] || "var(--axis)");
+function sapChaveStatus(txt) { const st = sapStatus(); return Object.keys(st).find((k) => st[k] === txt) || "pendente"; }
+function sapIdadePill(r) {
+  if (r.idade == null) return "–";
+  const sd = sapD(), at = sd.cfg.idade_pendente_atencao_horas ?? 4, cr = sd.cfg.idade_pendente_critica_horas ?? 24;
+  const cls = sapChaveStatus(r["Status SAP"]) !== "pendente" ? "" : r.idade >= cr ? "idade-critica" : r.idade >= at ? "idade-atencao" : "idade-ok";
+  return `<span class="pill ${cls}">${cls ? "<i></i>" : ""}${fmtHoras(r.idade)}</span>`;
+}
+function renderSap() {
+  const sd = sapD(), st = sapStatus();
+  const limpa = () => { ["#sap-canais", "#t-sap", "#sap-nota", "#t-sap-mapa"].forEach((s) => ($(s).innerHTML = "")); $("#sap-mapa-cartao").hidden = true; $("#sap-sub").textContent = ""; };
+  if (!sd || !S.sap.zsd042) {
+    limpa();
+    $("#sap-kpis").innerHTML = `<div class="cartao largo vazio" style="grid-column:1/-1">${S.sap ? "Só a VL06O foi carregada." : "Ainda não há dados do SAP."} Para ver as remessas pendentes de integração e as bloqueadas, extraia a <b>ZSD042</b> pelo botão <b>Extração SAP</b> ou use <b>Importar base</b> com o arquivo da ZSD042 (.csv do robô ou .xlsx original).</div>`;
+    return;
+  }
+  const canal = S.filtros.canal;
+  const cruza = S.sap.zsd042.cobertura.cruzado_com_wms;
+  const c = sapContagem(canal);
+  const rem = sd.rem.filter((r) => canal === "TODOS" || r.Canal === canal);
+  const pend = rem.filter((r) => r["Status SAP"] === st.pendente);
+  const velha = pend.reduce((m, r) => Math.max(m, r.idade || 0), 0);
+  const zm = S.sap.meta.zsd042, ini = S.sap.zsd042.cobertura.inicio_wms;
+  const motivos = new Set(rem.filter((r) => r["Status SAP"] === st.bloqueada).map((r) => r.Bloqueio || "(sem motivo)")).size;
+  $("#sap-kpis").innerHTML = [
+    kpi({ rotulo: "Pendentes de integração no WMS", valor: cruza ? fmt(c.pend) : "–", hero: true, det: cruza ? `liberadas no SAP, ainda sem pedido no WMS${pend.length ? ` · a mais antiga há ${fmtHoras(velha)}` : ""}` : "sem base do WMS para cruzar" }),
+    kpi({ rotulo: "Bloqueadas no SAP", valor: fmt(c.bloq), det: c.bloq ? `${fmt(motivos)} motivo${motivos === 1 ? "" : "s"} de bloqueio de faturamento` : "nenhuma na lista bloqueada" }),
+    kpi({ rotulo: "Integradas no WMS", valor: cruza ? fmt(c.ok) : "–", det: "liberadas no SAP e já no WMS" }),
+    kpi({ rotulo: "Fora do período da base WMS", valor: cruza ? fmt(c.fora) : "–", det: ini ? `criadas antes de ${fmtDiaISO(ini)}, início da base WMS: não contam como pendentes` : "" }),
+  ].join("");
+  const canais = [...new Set([...S.dash.regras.ordem_canais, ...sd.resumo.map((r) => r.Canal)])].filter((x) => sd.resumo.some((r) => r.Canal === x));
+  $("#sap-canais").innerHTML = canais.map((cn) => {
+    const k = sapContagem(cn), pe = sd.rem.filter((r) => r.Canal === cn && r["Status SAP"] === st.pendente);
+    const v = pe.reduce((m, r) => Math.max(m, r.idade || 0), 0);
+    return `<button class="sap-canal" data-canal="${esc(cn)}" aria-pressed="${canal === cn}" style="border-left-color:${CORES_CANAL[cn] || "var(--axis)"}" title="Filtrar por ${esc(NOME_CANAL[cn] || cn)}">
+      <h3>${esc(NOME_CANAL[cn] || cn)}</h3><div class="linhas">
+      <span class="pend">Pendentes de integração</span><b>${cruza ? fmt(k.pend) : "–"}</b>
+      <span>Bloqueadas no SAP</span><b>${fmt(k.bloq)}</b>
+      <span>Integradas no WMS</span><b>${cruza ? fmt(k.ok) : "–"}</b>
+      ${pe.length ? `<span>Pendente mais antigo</span><b>${fmtHoras(v)}</b>` : ""}</div></button>`;
+  }).join("");
+  // lista
+  const incs = [...new Set(rem.map((r) => r.inc).filter(Boolean))].sort();
+  const sts = [st.pendente, st.bloqueada, st.fora_periodo];
+  if (SAPL.status !== "TODOS" && !sts.includes(SAPL.status)) SAPL.status = "TODOS";
+  $("#sap-status").innerHTML = `<option value="TODOS">Todas as situações</option>${sts.map((s) => `<option ${s === SAPL.status ? "selected" : ""}>${esc(s)}</option>`).join("")}`;
+  $("#sap-inc").innerHTML = `<option value="TODOS">Qualquer incoterm</option>${incs.map((i) => `<option ${i === SAPL.inc ? "selected" : ""}>${esc(i)}</option>`).join("")}`;
+  const q = SAPL.busca.trim().toUpperCase();
+  let l = rem.filter((r) => (SAPL.status === "TODOS" || r["Status SAP"] === SAPL.status) && (SAPL.inc === "TODOS" || r.inc === SAPL.inc) &&
+    (!q || [r.Remessa, r.Transportadora, r.Bloqueio, r["Centro SAP"], r["Depósito SAP"]].some((v) => String(v ?? "").toUpperCase().includes(q))));
+  l = [...l].sort((a, b) => (a[SAPL.ord] > b[SAPL.ord] ? 1 : a[SAPL.ord] < b[SAPL.ord] ? -1 : 0) * SAPL.dir);
+  SAPL.filtrada = l; SAPL.pagina = l.slice(0, 300);
+  $("#sap-sub").textContent = `${fmt(l.length)} remessas${l.length > 300 ? " · mostrando as 300 primeiras (o CSV leva todas)" : ""} · idade desde a criação da remessa até a extração da ZSD042`;
+  const notas = [`ZSD042 extraída em <b>${fmtDataHora(zm.data_extracao)}</b>${S.sap.meta.principal ? ` · cruzada com a base do WMS de <b>${fmtDataHora(S.sap.meta.principal.data_extracao)}</b>` : ""}.`];
+  if (!cruza) notas.push(`<span class="aviso">Sem base do WMS para cruzar: as pendências não podem ser apontadas. Importe ou publique a base do Acompanhamento Geral.</span>`);
+  else if (ini) notas.push(`Remessas criadas antes de ${fmtDiaISO(ini)} (início da base WMS) aparecem como <b>${esc(st.fora_periodo)}</b>, não como pendentes.`);
+  notas.push(`O canal vem do <b>Canal de distribuição</b> da ZSD042 (24 E-commerce, 40 Lojas, 19 Garantia); o centro e o depósito do SAP podem diferir dos do WMS.`);
+  $("#sap-nota").innerHTML = notas.map((n) => `<div>${n}</div>`).join("");
+  const cols = [["Remessa", "Remessa"], ["Status SAP", "Situação"], ["Canal", "Canal"], ["Centro SAP", "SAP centro / dep."], ["wms", "WMS centro / dep."],
+    ["Criada em", "Criada em"], ["idade", "Idade"], ["Transportadora", "Transportadora"], ["inc", "Incoterm"], ["Bloqueio", "Motivo do bloqueio"]];
+  const cel = (r, k) => {
+    const v = r[k];
+    if (k === "Status SAP") return `<td><span class="pill"><i style="background:${SAP_COR(sapChaveStatus(v))}"></i>${esc(v)}</span></td>`;
+    if (k === "Canal") return `<td><span class="pill"><i style="background:${CORES_CANAL[v] || "var(--axis)"}"></i>${esc(NOME_CANAL[v] || v)}</span></td>`;
+    if (k === "Centro SAP") return `<td>${esc(r["Centro SAP"] ?? "–")} / ${esc(r["Depósito SAP"] ?? "–")}</td>`;
+    if (k === "wms") return r["Centro WMS"] ? `<td>${esc(r["Centro WMS"])} / ${esc(r["Depósito WMS"] ?? "–")}</td>` : `<td class="vazio-cel" title="A remessa não está no WMS">–</td>`;
+    if (k === "Criada em") return `<td>${v ? fmtDataHoraCompleta(v) : "–"}</td>`;
+    if (k === "idade") return `<td class="num">${sapIdadePill(r)}</td>`;
+    if (k === "Transportadora" || k === "Bloqueio") return `<td class="corta" title="${esc(v ?? "")}">${esc(v ?? "–")}</td>`;
+    if (k === "inc") return `<td>${esc(v ?? "–")}</td>`;
+    return `<td>${esc(v ?? "")}</td>`;
+  };
+  if (CELULAR.matches) {
+    $("#t-sap").innerHTML = `<div class="ped-cards">${SAPL.pagina.map((r) => `<div class="ped-card">
+      <div class="l1"><b>${esc(r.Remessa)}</b>${sapIdadePill(r)}</div>
+      <div class="l2"><span>${esc(r["Status SAP"])}</span><span>${esc(NOME_CANAL[r.Canal] || r.Canal)}</span></div>
+      <div class="l3"><span>SAP ${esc(r["Centro SAP"] ?? "–")}/${esc(r["Depósito SAP"] ?? "–")}${r["Centro WMS"] ? ` · WMS ${esc(r["Centro WMS"])}/${esc(r["Depósito WMS"] ?? "–")}` : ""}</span><span>${esc(r.Transportadora ?? "")}</span></div>
+      ${r.Bloqueio ? `<div class="l3"><span>${esc(r.Bloqueio)}</span></div>` : ""}</div>`).join("") || `<div class="vazio">Nenhuma remessa encontrada</div>`}</div>`;
+  } else {
+    $("#t-sap").innerHTML = `<div class="tabela-wrap" style="max-height:560px"><table class="t"><thead><tr>${cols.map(([k, r]) =>
+      `<th data-ord="${k}" class="${k === "idade" ? "num" : ""}">${r}${SAPL.ord === k ? (SAPL.dir > 0 ? " ▲" : " ▼") : ""}</th>`).join("")}</tr></thead>
+      <tbody>${SAPL.pagina.map((r) => `<tr>${cols.map(([k]) => cel(r, k)).join("")}</tr>`).join("") || `<tr><td colspan="${cols.length}" class="vazio">Nenhuma remessa encontrada</td></tr>`}</tbody></table></div>`;
+  }
+  // centro/depósito SAP × WMS
+  const mapa = sd.mapa;
+  $("#sap-mapa-cartao").hidden = !mapa.length;
+  $("#t-sap-mapa").innerHTML = mapa.length ? `<div class="tabela-wrap" style="max-height:300px"><table class="t"><thead><tr><th>SAP centro / depósito</th><th>WMS centro / depósito</th><th class="num">Remessas</th><th></th></tr></thead><tbody>${
+    mapa.map((m) => { const dif = m["Centro SAP"] !== m["Centro WMS"] || m["Depósito SAP"] !== m["Depósito WMS"];
+      return `<tr><td>${esc(m["Centro SAP"] ?? "–")} / ${esc(m["Depósito SAP"] ?? "–")}</td><td>${esc(m["Centro WMS"] ?? "–")} / ${esc(m["Depósito WMS"] ?? "–")}</td><td class="num">${fmt(m.remessas)}</td><td>${dif ? "diferente" : ""}</td></tr>`; }).join("")}</tbody></table></div>` : "";
+}
+$("#sap-canais").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-canal]"); if (!b) return;
+  S.filtros = { canal: S.filtros.canal === b.dataset.canal ? "TODOS" : b.dataset.canal, centro: "TODOS", deposito: "TODOS" };
+  montaFiltros(); render();
+});
+$("#t-sap").addEventListener("click", (e) => {
+  const th = e.target.closest("th[data-ord]"); if (!th) return;
+  const k = th.dataset.ord; SAPL.dir = SAPL.ord === k ? -SAPL.dir : (k === "idade" ? -1 : 1); SAPL.ord = k; renderSap();
+});
+let tSap;
+$("#sap-busca").oninput = (e) => { clearTimeout(tSap); tSap = setTimeout(() => { SAPL.busca = e.target.value; renderSap(); }, 180); };
+$("#sap-status").onchange = (e) => { SAPL.status = e.target.value; renderSap(); };
+$("#sap-inc").onchange = (e) => { SAPL.inc = e.target.value; renderSap(); };
+$("#sap-csv").onclick = () => {
+  const l = SAPL.filtrada || [];
+  const col = [["Remessa", (r) => r.Remessa], ["Situação", (r) => r["Status SAP"]], ["Canal", (r) => NOME_CANAL[r.Canal] || r.Canal], ["Centro SAP", (r) => r["Centro SAP"] ?? ""],
+    ["Depósito SAP", (r) => r["Depósito SAP"] ?? ""], ["Centro WMS", (r) => r["Centro WMS"] ?? ""], ["Depósito WMS", (r) => r["Depósito WMS"] ?? ""],
+    ["Criada em", (r) => fmtDataHoraCompleta(r["Criada em"])], ["Idade (h)", (r) => (r.idade == null ? "" : nf1.format(r.idade))], ["Transportadora", (r) => r.Transportadora ?? ""],
+    ["Incoterm", (r) => r.inc ?? ""], ["Motivo do bloqueio", (r) => r.Bloqueio ?? ""]];
+  baixaCsv([col.map(([r]) => r), ...l.map((r) => col.map(([, f]) => f(r)))], `remessas_sap_${T.hoje}.csv`);
+  toast(`${fmt(l.length)} remessas exportadas.`);
+};
 
 // ============================================================ PEDIDO EM DETALHE
 const PASSOS_PED = [
@@ -1270,7 +1567,9 @@ function abrePedido(p) {
   const mud = p["Mudança"] ? mudPill(p) : "";
   const campos = [
     [p.Canal ? "Canal" : "Origem", `${p.Canal ? `${NOME_CANAL[p.Canal] || p.Canal} · ` : "Transferência · "}${p.Centro} / ${p["Depósito"]}`], ["Status no WMS", p["Status WMS"]],
-    ["Transportadora", p.Transportadora], ["Destinatário", p["Destinatário"]], ["Onda", p.Onda], ["Carga", p.Carga],
+    ["Transportadora", p.Transportadora], ["Carga", p.Carga], ["Onda", p.Onda],
+    ["Saída de mercadorias (VL06O)", p.smTxt ? `${p.smTxt}${p.dataSm ? ` · Data SM ${fmtDiaISO(p.dataSm)}` : ""}${p.saida ? ` · saída ${fmtDiaISO(p.saida)}` : ""}` : null],
+    ["Destino (VL06O)", p.destino], ["Incoterm", p.inc ? `${p.inc}${p.fonteInc ? ` (${p.fonteInc})` : ""}` : null],
     ["Volumes", p["Qtde Volume"]], ["Unidades · SKUs", p["Qtde Uni"] != null ? `${fmt(p["Qtde Uni"])} · ${fmt(p["Qtde SKU"])}` : null],
     ["Antes (base anterior)", p["Status anterior"]],
   ].filter(([, v]) => v != null && v !== "");
@@ -1356,13 +1655,16 @@ function render() {
   if (!S.dash) return;
   atualizaFrescor();
   $("#f-canal").hidden = S.aba === "transf"; // transferências não têm canal
-  ({ visao: renderVisao, acomp: renderAcomp, wms: renderWms, transp: renderTransp, pedidos: renderPedidos, transf: renderTransf, qualidade: renderQualidade })[S.aba]();
+  $("#f-centro").closest("label").hidden = $("#f-deposito").closest("label").hidden = S.aba === "sap"; // centro/depósito do SAP não são os do WMS
+  ({ visao: renderVisao, acomp: renderAcomp, wms: renderWms, transp: renderTransp, pedidos: renderPedidos, transf: renderTransf, sap: renderSap, qualidade: renderQualidade })[S.aba]();
   const locais = [];
   if (S.origem === "local") locais.push(`${S.local.nome} (extraída em ${fmtDataHora(S.dash.meta.data_extracao)})`);
   if (S.cubLocal && S.cub) locais.push(`a cubagem ${S.cubLocal.arquivo.name} (extraída em ${fmtDataHora(S.cub.meta.data_extracao)})`);
+  S.sapLocal.forEach((x) => locais.push(`a ${x.tipo === "sap_zsd042" ? "ZSD042" : "VL06O"} ${x.arquivo.name}`));
   $("#faixa-local").hidden = !locais.length;
   if (locais.length) $("#faixa-local-texto").textContent = ` Você está vendo ${locais.join(" e ")}. Ainda não ${locais.length > 1 ? "estão publicadas" : "está publicada"} para o time.`;
   atualizaSeloCub();
+  atualizaSeloSap();
   $("#rodape").innerHTML = `Base: ${esc(S.dash.meta.arquivo)} · período de cadastro ${fmtDataHora(S.dash.meta.periodo_base.inicio)} a ${fmtDataHora(S.dash.meta.periodo_base.fim)} · ${fmt(S.dash.qualidade.linhas_tratadas)} pedidos tratados · regras ${S.dash.meta.versao_regras} · pipeline v${S.dash.meta.versao_pipeline}`;
 }
 let tResize;
@@ -1423,6 +1725,17 @@ function importar(arquivo) {
     if (m.tipo === "erro") { $("#progresso").hidden = true; toast(`Não foi possível processar: ${m.msg}`); console.error(m.msg); }
     if (m.tipo === "ok") {
       $("#progresso").hidden = true;
+      if (m.kind === "sap") {
+        S.sap = JSON.parse(m.sap);
+        const zsd = m.tipo_sap === "sap_zsd042";
+        const nomeEnvio = /\d{13}/.test(arquivo.name) ? m.nomeAnon : `SAP_${zsd ? "ZSD042" : "VL06O"}_${Date.now()}.csv`;
+        S.sapLocal = [...S.sapLocal.filter((x) => x.tipo !== m.tipo_sap), { tipo: m.tipo_sap, arquivo, anon: m.anon, nomeAnon: m.nomeAnon, nomeEnvio }];
+        if (!S.dash) { toast(`${zsd ? "ZSD042" : "VL06O"} lida. Importe também a base do Acompanhamento Geral para cruzar com o WMS.`); return; }
+        $(`.abas button[data-aba="${zsd ? "sap" : "transf"}"]`).click();
+        render();
+        toast(`${zsd ? "ZSD042" : "VL06O"} ${arquivo.name} processada em ${nf1.format(m.segundos)} s.`);
+        return;
+      }
       if (m.kind === "cubagem") {
         S.cub = JSON.parse(m.cub);
         S.cubLocal = { arquivo, anon: m.anon, nomeAnon: m.nomeAnon };
@@ -1435,6 +1748,7 @@ function importar(arquivo) {
       }
       S.origem = "local"; S.local = { arquivo, csv: m.csv, nome: arquivo.name, anon: m.anon, nomeAnon: m.nomeAnon };
       if (m.cub) S.cub = JSON.parse(m.cub);              // a cubagem que já estava na tela foi cruzada com esta base
+      if (m.sap) S.sap = JSON.parse(m.sap);              // idem a ZSD042/VL06O: pendências e transferências refeitas com esta base
       prepara(JSON.parse(m.dash));
       render();
       toast(`Base ${arquivo.name} processada em ${nf1.format(m.segundos)} s.`);
@@ -1443,7 +1757,9 @@ function importar(arquivo) {
   // a base principal na tela segue junto: a cubagem importada é cruzada com ela; e vice-versa
   const dash = S.dash ? JSON.stringify({ meta: S.dash.meta, pedidos_abertos: S.dash.pedidos_abertos, transferencias: S.dash.transferencias }) : null;
   const cub = S.cub ? JSON.stringify(S.cub) : null;
-  arquivo.arrayBuffer().then((buf) => worker.postMessage({ nome: arquivo.name, buf, dash, cub }, [buf]));
+  const sap = S.sap ? JSON.stringify(S.sap) : null;
+  const tratada = S.origem === "local" && S.local ? S.local.csv : null;   // base tratada na tela (senão o worker usa a publicada)
+  arquivo.arrayBuffer().then((buf) => worker.postMessage({ nome: arquivo.name, buf, dash, cub, sap, tratada }, [buf]));
 }
 $("#arquivo").onchange = (e) => { importar(e.target.files[0]); e.target.value = ""; };
 let arrasto = 0;
@@ -1464,6 +1780,11 @@ function envios() {
   const l = [];
   if (S.origem === "local") l.push({ bytes: S.local.anon, nome: S.local.nomeAnon, msg: `Nova base WMS: ${S.local.arquivo.name} (extraída ${fmtDataHora(S.dash.meta.data_extracao)})`, rot: `base do Acompanhamento Geral ${S.local.arquivo.name}` });
   if (S.cubLocal && S.cub) l.push({ bytes: S.cubLocal.anon, nome: S.cubLocal.nomeAnon, msg: `Nova base de cubagem: ${S.cubLocal.arquivo.name} (extraída ${fmtDataHora(S.cub.meta.data_extracao)})`, rot: `cubagem ${S.cubLocal.arquivo.name}` });
+  for (const x of S.sapLocal) {
+    const rot = `${x.tipo === "sap_zsd042" ? "ZSD042" : "VL06O"} ${x.arquivo.name}`;
+    const q = S.sap.meta[x.tipo === "sap_zsd042" ? "zsd042" : "vl06o"];
+    l.push({ bytes: x.anon, nome: x.nomeEnvio, msg: `Nova base SAP: ${rot} (extraída ${fmtDataHora(q && q.data_extracao)})`, rot });
+  }
   return l;
 }
 $("#btn-publicar").onclick = () => {
@@ -1505,7 +1826,7 @@ $("#form-publicar").addEventListener("submit", async (e) => {
     for (const x of lista) await enviaAoGitHub(repo, token, x);   // base crua com os dados pessoais esvaziados (repositório público)
     $("#dlg-publicar").close();
     toast("Enviado. O GitHub está processando; o painel atualiza sozinho em 1–2 min.");
-    aguardaPublicacao(extMain, extCub);
+    aguardaPublicacao(extMain, extCub, S.sapLocal.map((x) => x.nomeEnvio));
   } catch (err) {
     $("#pub-erro").textContent = err.message; $("#pub-erro").hidden = false;
   } finally { btn.disabled = false; btn.textContent = "Enviar base"; }
@@ -1515,13 +1836,15 @@ function b64DeBuffer(buf) {
   for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000));
   return btoa(s);
 }
-function aguardaPublicacao(extMain, extCub) {
+function aguardaPublicacao(extMain, extCub, sapNomes = []) {
   let n = 0;
   const t = setInterval(async () => {
     if (++n > 40) return clearInterval(t);
     const d = extMain ? await carregaPublicado(true) : null;
     const c = extCub ? await buscaCubagem() : null;
-    if ((!extMain || (d && d.meta.data_extracao >= extMain)) && (!extCub || (c && c.meta.data_extracao >= extCub))) {
+    const s = sapNomes.length ? await buscaSap() : null;
+    const sapOk = !sapNomes.length || (s && sapNomes.every((nm) => [s.meta.zsd042 && s.meta.zsd042.arquivo, s.meta.vl06o && s.meta.vl06o.arquivo].includes(nm)));
+    if ((!extMain || (d && d.meta.data_extracao >= extMain)) && (!extCub || (c && c.meta.data_extracao >= extCub)) && sapOk) {
       clearInterval(t);
       toast("Publicado para o time ✔", { rot: "Ver versão publicada", fn: () => carregaPublicado() });
     }
@@ -1534,9 +1857,181 @@ setInterval(async () => {
   const d = await carregaPublicado(true);
   if (d && S.dash && d.meta.data_extracao > S.dash.meta.data_extracao)
     toast(`Nova base disponível (${fmtDataHora(d.meta.data_extracao)}).`, { rot: "Atualizar", fn: () => carregaPublicado() });
-  else atualizaCubPublicada();
+  else { atualizaCubPublicada(); atualizaSapPublicada(); }
 }, 180000);
 setInterval(atualizaFrescor, 30000);
+
+// ============================================================ EXTRAÇÃO SAP (painel -> robô)
+// O painel grava data/solicitacoes/extracao_sap.json (GitHub Contents API, mesmo token do "Publicar para o time").
+// O robô, no computador com o SAP, lê o pedido, extrai a ZSD042 e/ou a VL06O e responde em extracao_sap_status.json.
+// Essa pasta NÃO dispara a publicação (ver paths do workflow); só os SAP_*.csv enviados a data/entrada disparam.
+const SAP_DIR = "cockpit-logistico/data/solicitacoes";
+const SAPX = {
+  cfg: { zsd042_dias_antes: 7, zsd042_dias_depois: 0, vl06o_dias_antes: 0, vl06o_dias_depois: 7, robo_visto_aviso_horas: 2, consulta_segundos: 20, consulta_max_minutos: 30 },
+  cfgLida: false, timer: null, pedido: null, status: null, token: "", statusLido: false,
+};
+const lsGet = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
+const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
+const lsDel = (k) => { try { localStorage.removeItem(k); } catch {} };
+async function carregaCfgSap() {
+  if (SAPX.cfgLida) return;
+  SAPX.cfgLida = true;
+  try {
+    const r = await fetch("py/regras.json", { cache: "no-store" });
+    if (r.ok) { const j = await r.json(); Object.assign(SAPX.cfg, (j.sap && j.sap.extracao) || {}); }
+  } catch {}
+}
+const hojeMs = () => { const p = partesBR(new Date()); return Date.UTC(p.a, p.m, p.d); };
+const ymdMais = (ms, dias) => { const d = new Date(ms + dias * 86400e3); return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`; };
+const diasEntre = (a, b) => Math.round((Date.parse(b + "T00:00:00Z") - Date.parse(a + "T00:00:00Z")) / 86400e3);
+const fmtUtc = (isoZ) => { const p = partesBR(new Date(isoZ)); return `${pad(p.d)}/${pad(p.m + 1)} ${pad(p.h)}:${pad(p.mi)}`; };
+const ghHeaders = (token) => ({ Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" });
+
+function sapxPreenche() {
+  const c = SAPX.cfg, hoje = hojeMs();
+  let salvo = {};
+  try { salvo = JSON.parse(lsGet("cockpit-sap-intervalos") || "{}"); } catch {}   // últimos intervalos escolhidos, em dias relativos a hoje
+  const z = salvo.zsd042 || { on: true, antes: c.zsd042_dias_antes, depois: c.zsd042_dias_depois };
+  const v = salvo.vl06o || { on: true, antes: c.vl06o_dias_antes, depois: c.vl06o_dias_depois };
+  $("#sapx-zsd-on").checked = z.on !== false; $("#sapx-zsd-de").value = ymdMais(hoje, -z.antes); $("#sapx-zsd-ate").value = ymdMais(hoje, z.depois);
+  $("#sapx-vl-on").checked = v.on !== false; $("#sapx-vl-de").value = ymdMais(hoje, -v.antes); $("#sapx-vl-ate").value = ymdMais(hoje, v.depois);
+}
+function sapxLeitura() {
+  const hoje = ymdMais(hojeMs(), 0);
+  const l = (on, de, ate) => ({ on: $(on).checked, de: $(de).value, ate: $(ate).value });
+  const z = l("#sapx-zsd-on", "#sapx-zsd-de", "#sapx-zsd-ate"), v = l("#sapx-vl-on", "#sapx-vl-de", "#sapx-vl-ate");
+  const lembra = (x) => ({ on: x.on, antes: x.de ? diasEntre(x.de, hoje) : 0, depois: x.ate ? diasEntre(hoje, x.ate) : 0 });
+  lsSet("cockpit-sap-intervalos", JSON.stringify({ zsd042: lembra(z), vl06o: lembra(v) }));
+  return { zsd042: z, vl06o: v };
+}
+
+async function buscaStatusSap(repo, token) {
+  const caminho = `${SAP_DIR}/extracao_sap_status.json`;
+  try {
+    const r = token
+      ? await fetch(`https://api.github.com/repos/${repo}/contents/${caminho}`, { headers: { ...ghHeaders(token), Accept: "application/vnd.github.raw+json" }, cache: "no-store" })
+      : await fetch(`https://raw.githubusercontent.com/${repo}/main/${caminho}?t=${Date.now()}`, { cache: "no-store" });
+    return r.ok ? await r.json() : null;
+  } catch { return null; }
+}
+async function gravaPedidoSap(repo, token, transacoes) {
+  const iso = new Date().toISOString().replace(/\.\d+Z$/, "Z");
+  let login = repo.split("/")[0];
+  try { const u = await fetch("https://api.github.com/user", { headers: ghHeaders(token) }); if (u.ok) login = (await u.json()).login || login; } catch {}
+  const corpo = { id: `${iso}-${Math.random().toString(36).slice(2, 6)}`, solicitado_em: iso, solicitado_por: login, transacoes };
+  const api = `https://api.github.com/repos/${repo}/contents/${SAP_DIR}/extracao_sap.json`;
+  let sha;
+  const ex = await fetch(api, { headers: ghHeaders(token) });
+  if (ex.ok) sha = (await ex.json()).sha;
+  const r = await fetch(api, { method: "PUT", headers: ghHeaders(token), body: JSON.stringify({
+    message: `Solicitação de extração SAP: ${Object.keys(transacoes).join(" e ")}`, content: b64DeBuffer(new TextEncoder().encode(JSON.stringify(corpo, null, 2) + "\n")), sha }) });
+  if (!r.ok) throw new Error(r.status === 401 ? "Token inválido ou expirado." : r.status === 403 || r.status === 404 ? "O token não tem acesso de escrita a este repositório." : `GitHub respondeu ${r.status}.`);
+  return corpo;
+}
+
+const SAPX_ESTADO = { recebido: "Recebido pelo robô", extraindo: "Extraindo", enviando: "Enviando", concluido: "Concluído", erro: "Erro" };
+function sapxRender() {
+  const el = $("#sapx-estado"), c = SAPX.cfg, p = SAPX.pedido, st = SAPX.status;
+  const h = [];
+  if (st && st.robo_visto_em) {
+    const min = (Date.now() - Date.parse(st.robo_visto_em)) / 60000, velho = min > c.robo_visto_aviso_horas * 60;
+    h.push(`<div class="robo ${velho ? "aviso-robo" : ""}">Robô visto ${fmtIdade(Math.max(min, 0))}${velho ? `. Faz mais de ${c.robo_visto_aviso_horas} h sem sinal: confira se o computador do robô está ligado e o SAP aberto.` : ""}</div>`);
+  } else if (SAPX.statusLido && !st) h.push(`<div class="robo aviso-robo">Ainda não há sinal do robô (arquivo de status não encontrado). O pedido fica registrado e será atendido quando o robô iniciar.</div>`);
+  if (p) {
+    const meu = st && st.id === p.id ? st : null, e = meu ? meu.estado : "solicitado";
+    const idx = { solicitado: 0, recebido: 0, extraindo: 1, enviando: 1, concluido: 2, erro: 1 }[e] ?? 0;
+    const rot = ["Solicitado", "Extraindo", e === "erro" ? "Erro" : "Concluído"];
+    const chips = rot.map((r, i) => `<span class="passo ${e === "erro" && i === 1 ? "erro" : e === "concluido" || i < idx ? "feito" : i === idx ? "ativo" : ""}">${i === 1 && e === "erro" ? "Erro" : r}</span>`);
+    if (e === "erro") chips[2] = `<span class="passo">Concluído</span>`;
+    h.push(`<div>Pedido de ${fmtUtc(p.solicitado_em)}: ${Object.entries(p.transacoes).filter(([, v]) => v).map(([k, v]) => `${k} (${fmtDiaLongo(v.de)} a ${fmtDiaLongo(v.ate)})`).join(" · ")}</div>`);
+    h.push(`<div class="passos">${chips.join("")}</div>`);
+    if (meu) {
+      h.push(`<div>${esc(SAPX_ESTADO[e] || e)}${meu.mensagem ? `: ${esc(meu.mensagem)}` : ""}</div>`);
+      const tx = Object.entries(meu.transacoes || {}).map(([k, v]) => `${k}: ${esc(SAPX_ESTADO[v.estado] || v.estado || "–")}${v.linhas != null ? ` · ${fmt(v.linhas)} linhas` : ""}${v.arquivo ? ` · ${esc(v.arquivo)}` : ""}`);
+      if (tx.length) h.push(`<div class="nota">${tx.join("<br>")}</div>`);
+    } else if (!p.expirou) h.push(`<div class="nota">Aguardando o robô pegar o pedido (consulta a cada ${c.consulta_segundos} s, por até ${c.consulta_max_minutos} min).</div>`);
+    if (p.expirou) h.push(`<div class="robo aviso-robo">O robô não respondeu em ${c.consulta_max_minutos} min. O pedido continua registrado; confira o computador do robô.</div>`);
+    if (e === "concluido") h.push(`<div class="nota">Extração concluída. O painel publica as bases em 1–2 min e a aba SAP atualiza sozinha.</div>`);
+  }
+  el.innerHTML = h.join("");
+}
+async function sapxConsulta() {
+  const p = SAPX.pedido;
+  if (!p) { clearInterval(SAPX.timer); SAPX.timer = null; return; }
+  const st = await buscaStatusSap(p.repo, SAPX.token);
+  SAPX.statusLido = true;
+  if (st) SAPX.status = st;
+  const meu = st && st.id === p.id ? st : null;
+  const final = !!meu && ["concluido", "erro"].includes(meu.estado);
+  p.expirou = !final && (Date.now() - Date.parse(p.solicitado_em)) / 60000 > SAPX.cfg.consulta_max_minutos;
+  sapxRender();
+  if (!final && !p.expirou) return;
+  clearInterval(SAPX.timer); SAPX.timer = null;
+  lsDel("cockpit-sap-pedido");
+  if (final && meu.estado === "concluido") {
+    toast("Extração SAP concluída. O painel atualiza em 1–2 min.");
+    setTimeout(atualizaSapPublicada, 90000); setTimeout(atualizaSapPublicada, 180000);
+  } else if (final) toast(`Extração SAP com erro${meu.mensagem ? `: ${meu.mensagem}` : "."}`);
+  else toast("O robô do SAP não respondeu ao pedido em 30 min.");
+}
+function sapxIniciaConsulta() {
+  clearInterval(SAPX.timer);
+  SAPX.timer = setInterval(sapxConsulta, Math.max(5, SAPX.cfg.consulta_segundos) * 1000);
+  sapxConsulta();
+}
+$("#btn-sap").onclick = async () => {
+  await carregaCfgSap();
+  sapxPreenche();
+  $("#sapx-repo").value = repoPadrao();
+  $("#sapx-token").value = lsGet("cockpit-token") || SAPX.token || "";
+  $("#sapx-lembrar").checked = !!lsGet("cockpit-token");
+  $("#sapx-erro").hidden = true;
+  $("#dlg-sap").showModal();
+  sapxRender();
+  const repo = $("#sapx-repo").value.trim(), token = $("#sapx-token").value.trim();
+  if (repo) {                       // mostra o "robô visto há..." logo ao abrir
+    SAPX.token = token || SAPX.token;
+    SAPX.status = (await buscaStatusSap(repo, token)) || SAPX.status; SAPX.statusLido = true;
+    sapxRender();
+  }
+  if (SAPX.pedido && !SAPX.timer) sapxIniciaConsulta();
+};
+$("#form-sap").addEventListener("submit", async (e) => {
+  if (e.submitter?.value !== "ok") return;
+  e.preventDefault();
+  const repo = $("#sapx-repo").value.trim(), token = $("#sapx-token").value.trim();
+  const btn = $("#sapx-ok"), erro = $("#sapx-erro");
+  erro.hidden = true;
+  const lido = sapxLeitura(), transacoes = {};
+  for (const [k, v] of Object.entries(lido)) if (v.on) {
+    if (!v.de || !v.ate) { erro.textContent = `Informe as datas De e Até da ${k.toUpperCase()}.`; erro.hidden = false; return; }
+    if (v.de > v.ate) { erro.textContent = `Na ${k.toUpperCase()}, a data De não pode ser depois da data Até.`; erro.hidden = false; return; }
+    transacoes[k.toUpperCase()] = { de: v.de, ate: v.ate };
+  }
+  if (!Object.keys(transacoes).length) { erro.textContent = "Marque ao menos uma transação (ZSD042 ou VL06O)."; erro.hidden = false; return; }
+  btn.disabled = true; btn.textContent = "Enviando…";
+  try {
+    lsSet("cockpit-repo", repo);
+    if ($("#sapx-lembrar").checked) lsSet("cockpit-token", token); else lsDel("cockpit-token");
+    SAPX.token = token;
+    const corpo = await gravaPedidoSap(repo, token, transacoes);
+    SAPX.pedido = { id: corpo.id, solicitado_em: corpo.solicitado_em, transacoes, repo, expirou: false };
+    lsSet("cockpit-sap-pedido", JSON.stringify(SAPX.pedido));
+    sapxRender();
+    sapxIniciaConsulta();
+    toast("Extração SAP solicitada. Acompanhe o andamento em Extração SAP.");
+  } catch (err) { erro.textContent = err.message; erro.hidden = false; }
+  finally { btn.disabled = false; btn.textContent = "Solicitar extração"; }
+});
+// pedido em andamento antes de recarregar a página: retoma o acompanhamento (precisa do token salvo)
+(function retomaSap() {
+  try {
+    const s = JSON.parse(lsGet("cockpit-sap-pedido") || "null");
+    if (!s || (Date.now() - Date.parse(s.solicitado_em)) / 60000 > 30 || !lsGet("cockpit-token")) return;
+    SAPX.pedido = s; SAPX.token = lsGet("cockpit-token");
+    carregaCfgSap().then(sapxIniciaConsulta);
+  } catch {}
+})();
 
 // ============================================================ PWA: modo consulta, instalação, atualização
 // No celular e no app instalado o painel é só de consulta: sem importar/publicar.
@@ -1555,7 +2050,7 @@ aplicaModo();
 $("#frescor").onclick = async () => {
   const f = $("#frescor"); f.classList.add("girando");
   const d = await carregaPublicado(true);
-  if (d && S.origem === "publicado") { if (!S.cubLocal) S.cub = await buscaCubagem(); prepara(d); render(); }
+  if (d && S.origem === "publicado") { if (!S.cubLocal) S.cub = await buscaCubagem(); if (!S.sapLocal.length) S.sap = await buscaSap(); prepara(d); render(); }
   setTimeout(() => f.classList.remove("girando"), 400);
   toast(d ? `Base de ${fmtDataHora(d.meta.data_extracao)} carregada${S.offline ? " (sem conexão)" : ""}.` : "Não foi possível buscar a base agora.");
 };
@@ -1565,8 +2060,8 @@ document.addEventListener("visibilitychange", async () => {
   if (document.hidden) { saiuEm = Date.now(); return; }
   if (S.origem === "publicado" && Date.now() - saiuEm > 60000) {
     const d = await carregaPublicado(true);
-    if (d && S.dash && d.meta.data_extracao !== S.dash.meta.data_extracao) { if (!S.cubLocal) S.cub = await buscaCubagem(); prepara(d); render(); toast(`Painel atualizado: base de ${fmtDataHora(d.meta.data_extracao)}.`); }
-    else { atualizaFrescor(); atualizaCubPublicada(); }
+    if (d && S.dash && d.meta.data_extracao !== S.dash.meta.data_extracao) { if (!S.cubLocal) S.cub = await buscaCubagem(); if (!S.sapLocal.length) S.sap = await buscaSap(); prepara(d); render(); toast(`Painel atualizado: base de ${fmtDataHora(d.meta.data_extracao)}.`); }
+    else { atualizaFrescor(); atualizaCubPublicada(); atualizaSapPublicada(); }
   }
 });
 addEventListener("online", () => carregaPublicado(true).then((d) => { if (d && S.origem === "publicado") { prepara(d); render(); } }));
