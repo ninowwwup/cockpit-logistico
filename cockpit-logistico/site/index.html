@@ -134,9 +134,26 @@
 
   <main id="conteudo">
     <section class="aba" id="aba-visao">
-      <div class="kpis" id="kpis"></div>
-      <div class="grade">
-        <article class="cartao largo" id="c-mudou" hidden>
+      <div class="kpis" id="kpis" aria-busy="true">
+        <div class="kpi hero esq" aria-hidden="true"><div class="esq-linha"></div><div class="esq-linha g"></div><div class="esq-linha"></div></div>
+        <div class="kpi esq" aria-hidden="true"><div class="esq-linha"></div><div class="esq-linha g"></div><div class="esq-linha"></div></div>
+        <div class="kpi esq" aria-hidden="true"><div class="esq-linha"></div><div class="esq-linha g"></div><div class="esq-linha"></div></div>
+      </div>
+
+      <section class="secao" aria-labelledby="sec-urg">
+        <div class="secao-cab"><h2 class="secao-tit" id="sec-urg">Onde está a urgência</h2><p class="secao-sub">Pedidos ainda em operação, pelo prazo de faturamento de cada canal</p></div>
+        <article class="cartao" id="c-etapas">
+          <header class="com-ctrl">
+            <div><h2>Pedidos em aberto por etapa</h2><p id="g-etapas-sub">Etapas 1 a 5 · clique numa etapa ou num selo para ver os pedidos</p></div>
+            <div class="seg ordem" id="etapas-ordem" role="group" aria-label="Ordem das etapas">
+              <button type="button" data-ordem="fluxo" aria-pressed="true" title="Etapas na ordem do processo">Fluxo</button>
+              <button type="button" data-ordem="urgencia" aria-pressed="false" title="Etapas com mais pedidos atrasados primeiro">Urgência</button>
+            </div>
+          </header>
+          <div class="filtros-card" id="etapas-filtros"></div>
+          <div id="g-etapas"></div>
+        </article>
+        <article class="cartao" id="c-mudou" hidden>
           <header><h2>O que mudou desde a base anterior</h2><p id="mudou-sub"></p></header>
           <div class="mudou" id="mudou-chips"></div>
           <details class="transicoes">
@@ -145,36 +162,35 @@
             <div id="t-transicoes"></div>
           </details>
         </article>
-        <article class="cartao">
-          <header><h2>Pedidos em aberto por etapa</h2><p>Etapas 1 a 5, por canal</p></header>
-          <div class="grafico" id="g-etapas"></div>
-        </article>
-        <article class="cartao">
-          <header><h2>Prazo de faturamento por etapa</h2><p id="g-prazo-sub">Pedidos ainda não faturados, pelo prazo do canal</p></header>
-          <div class="grafico" id="g-prazo"></div>
-        </article>
-        <article class="cartao largo">
-          <header><h2>Fluxo diário</h2><p id="g-fluxo-sub">Pedidos por dia de evento</p></header>
-          <div class="grafico" id="g-fluxo"></div>
-        </article>
-        <article class="cartao largo">
-          <header><h2>Faturado no prazo, por dia</h2><p id="g-sla-sub">% dos pedidos faturados dentro do prazo do canal</p></header>
-          <div class="grafico" id="g-sla"></div>
-        </article>
-        <article class="cartao">
-          <header class="com-ctrl">
-            <div><h2>Ritmo do dia</h2><p>Acumulado por hora, hoje vs. ontem</p></div>
-            <select id="sel-ritmo" aria-label="Evento">
-              <option>Expedidos</option><option>Faturados</option><option>Separados</option><option>Cadastrados</option>
-            </select>
-          </header>
-          <div class="grafico" id="g-ritmo"></div>
-        </article>
-        <article class="cartao">
-          <header><h2>Lead time por etapa</h2><p id="lt-sub">Pedidos expedidos nos últimos 7 dias</p></header>
-          <div id="t-leadtime"></div>
-        </article>
-      </div>
+      </section>
+
+      <section class="secao" aria-labelledby="sec-tend">
+        <div class="secao-cab"><h2 class="secao-tit" id="sec-tend">Tendências</h2><p class="secao-sub">Ritmo da operação e cumprimento do prazo</p></div>
+        <div class="grade">
+          <article class="cartao">
+            <header><h2>Fluxo diário</h2><p id="g-fluxo-sub">Pedidos por dia de evento</p></header>
+            <div class="grafico" id="g-fluxo"></div>
+          </article>
+          <article class="cartao">
+            <header><h2>Faturado no prazo, por dia</h2><p id="g-sla-sub">% dos pedidos faturados dentro do prazo do canal</p></header>
+            <div class="grafico" id="g-sla"></div>
+          </article>
+          <article class="cartao">
+            <header class="com-ctrl">
+              <div><h2>Ritmo do dia</h2><p>Acumulado por hora, hoje vs. ontem</p></div>
+              <select id="sel-ritmo" aria-label="Evento">
+                <option>Expedidos</option><option>Faturados</option><option>Separados</option><option>Cadastrados</option>
+              </select>
+            </header>
+            <div class="grafico" id="g-ritmo"></div>
+          </article>
+          <article class="cartao" id="c-lead">
+            <header><h2>Lead time por etapa</h2><p id="lt-sub">Pedidos expedidos nos últimos 7 dias</p></header>
+            <div class="filtros-card" id="lt-filtros"></div>
+            <div id="t-leadtime"></div>
+          </article>
+        </div>
+      </section>
     </section>
 
     <section class="aba" id="aba-acomp" hidden>
