@@ -4,3 +4,8 @@ cockpit-logistico/robo/saida/
 cockpit-logistico/robo/logs/
 cockpit-logistico/robo/__pycache__/
 cockpit-logistico/robo/tests/__pycache__/
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
