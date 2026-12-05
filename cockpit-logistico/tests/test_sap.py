@@ -245,32 +245,35 @@ def test_status_da_sm_das_transferencias(regras):
     assert sap["transferencias_resumo"] | {} == {**sap["transferencias_resumo"], "total": 4, "concluidas": 1, "abertas": 2, "sem_vl06o": 1}
     assert t.loc["8000000001", "Data SM"] == "2026-12-08"
     assert (t.loc["8000000001", "Centro VL06O"], t.loc["8000000001", "Depósito VL06O"]) == ("B101", "B114")
-    assert pd.isna(t.loc["8000000001", "Saída Mercads."])            # o layout atual da VL06O não traz a data efetiva
-    assert sap["meta"]["vl06o"]["colunas"] == {"data_criacao": False, "data_efetiva_sm": False, "incoterm": False}
+    # Saída Mercads. = Data SM quando St.mov = C; em A a Data SM é só a planejada
+    assert t.loc["8000000001", "Saída Mercads."] == "2026-12-08"
+    assert t.loc["8000000002", "Data SM"] == "2026-12-08" and pd.isna(t.loc["8000000002", "Saída Mercads."])
+    assert pd.isna(t.loc["8000000004", "Data SM"]) and pd.isna(t.loc["8000000004", "Saída Mercads."])
+    assert "Criada em" not in t.columns and "Fonte criação" not in t.columns       # sem coluna 'Remessa criada'
 
 
-def test_vl06o_com_colunas_novas_traz_saida_criacao_e_incoterm(regras):
+def test_vl06o_ignora_colunas_antigas_e_sm_concluida_vira_saida(regras):
+    """Mesmo que o arquivo traga colunas extras (layouts antigos), só Data SM e St.mov.mercadorias valem."""
     cols = COLS_VL + ["Data efetiva SM", "Data de criação", "Incoterms"]
-    v = vl("8000000001", "C", extra={"Data efetiva SM": "2026-12-09", "Data de criação": "2026-12-02", "Incoterms": "fob"})
+    v = vl("8000000001", "C", data_sm="2026-12-08", extra={"Data efetiva SM": "2026-12-09", "Data de criação": "2026-12-02", "Incoterms": "fob"})
     w = wms(regras, [_transf(pedido="8000000001")])
-    z = cockpit.tratar_vl06o(cockpit.ler_sap(vl_csv([{**v}], cols).replace(b"2026-12-09", b"09/12/2026").replace(b"2026-12-02", b"02/12/2026"), "x.csv")[1], regras, "x.csv")
+    z = cockpit.tratar_vl06o(cockpit.ler_sap(vl_csv([v], cols), "x.csv")[1], regras, "x.csv")
+    assert list(z[0].columns) == cockpit.COLS_VL and "colunas" not in z[1]
     sap = cockpit.montar_sap(None, {"df": z[0], "meta": {"arquivo": "x", "data_extracao": "2026-12-05T10:00:00", "qualidade": z[1]}}, w, regras)
     t = tab(sap["transferencias"]).iloc[0]
-    assert t["Saída Mercads."][:10] == "2026-12-09" and t["Criada em"][:10] == "2026-12-02" and t["Fonte criação"] == "VL06O"
-    assert t["Incoterm"] == "FOB" and bool(t["FOB"]) and t["Fonte incoterm"] == "VL06O"
-    assert sap["meta"]["vl06o"]["colunas"] == {"data_criacao": True, "data_efetiva_sm": True, "incoterm": True}
+    assert t["Saída Mercads."] == "2026-12-08" and t["Data SM"] == "2026-12-08"
+    assert pd.isna(t["Incoterm"]) and not bool(t["FOB"])
 
 
-def test_fob_pela_zsd042_quando_a_vl06o_nao_tem_incoterm(regras):
+def test_fob_vem_da_zsd042_pela_remessa(regras):
     w = wms(regras, [_transf(pedido="8000000001"), _transf(pedido="8000000002"), _transf(pedido="8000000003")])
     sap = sap_de(regras, [zl("8000000001", inc="FOB", criada="2026-12-02"), zl("8000000002", inc="CIF")],
                  [vl("8000000001"), vl("8000000003")], w=w)
     t = tab(sap["transferencias"]).set_index("Pedido de Venda")
-    assert bool(t.loc["8000000001", "FOB"]) and t.loc["8000000001", "Fonte incoterm"] == "ZSD042"
+    assert bool(t.loc["8000000001", "FOB"]) and t.loc["8000000001", "Incoterm"] == "FOB"
     assert not bool(t.loc["8000000002", "FOB"]) and not bool(t.loc["8000000003", "FOB"])
-    assert t.loc["8000000001", "Criada em"] == "2026-12-02T10:30:00" and t.loc["8000000001", "Fonte criação"] == "ZSD042"
     r = sap["transferencias_resumo"]
-    assert (r["fob"], r["fob_zsd042"], r["fob_vl06o"]) == (1, 1, 0)
+    assert (r["fob"], r["com_incoterm"]) == (1, 2)
 
 
 def test_transferencias_publicadas_levam_carga_e_nao_destinatario_nem_onda(regras):
