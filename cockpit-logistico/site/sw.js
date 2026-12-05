@@ -9,7 +9,7 @@ const CACHE_FONTES = "cockpit-fontes";
 
 const APP = [
   "./", "index.html", "manifest.webmanifest",
-  "assets/app.css", "assets/app.js",
+  "assets/app.css", "assets/app.js", "assets/equipe.js",
   "icons/logo.svg", "icons/favicon.svg", "icons/favicon-32.png",
   "icons/icon-192.png", "icons/icon-512.png", "icons/apple-touch-icon.png",
 ];

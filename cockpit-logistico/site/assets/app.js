@@ -219,7 +219,7 @@ function estadoVazio() {
   $("#frescor-titulo").textContent = "Nenhuma base publicada";
   $("#frescor-detalhe").textContent = "Importe a exportação do Senior WMS";
   $("#frescor").dataset.nivel = "critico";
-  $("#kpis").innerHTML = `<div class="cartao largo vazio" style="grid-column:1/-1">Ainda não há base publicada. Use <b>Importar base</b> ou arraste o arquivo exportado do Senior WMS para esta página.</div>`;
+  $("#kpis").innerHTML = `<div class="cartao largo vazio" style="grid-column:1/-1">Ainda não há base publicada. Use <b>Importar base</b> ou arraste o arquivo exportado do Senior WMS para esta página. Vale também para a cubagem e para a ZSD042 e a VL06O do SAP: se o robô não funcionar, exporte manualmente no SAP e use <b>Importar base</b>.</div>`;
 }
 
 // ============================================================ flag de atualização
@@ -1273,7 +1273,7 @@ function renderTransf() {
   const periodoVl = vl && vl.data_sm_min ? ` · VL06O cobre a Data SM de ${fmtDiaISO(vl.data_sm_min)} a ${fmtDiaISO(vl.data_sm_max)}` : "";
   const kSm = vl
     ? kpi({ rotulo: "Concluídas × Pendentes", valor: `${fmt(nC)} × ${fmt(nA)}`, det: `saída de mercadorias concluída × aberta (não faturada) · ${fmt(nS)} sem VL06O${periodoVl}` })
-    : kpi({ rotulo: "Concluídas × Pendentes", valor: "–", det: "VL06O ainda não importada: use Extração SAP ou Importar base" });
+    : kpi({ rotulo: "Concluídas × Pendentes", valor: "–", det: "VL06O ainda não importada: use Extração SAP ou, se o robô não funcionar, exporte no SAP e use Importar base" });
   const kFob = kpi({ rotulo: "Transferências FOB", valor: S.sap ? fmt(nFob) : "–", acao: "fob",
     det: !S.sap ? "sem dados do SAP: importe a ZSD042 ou a VL06O" : "Incoterm da ZSD042, pela Remessa · clique para ver a lista" });
   $("#tf-kpis").innerHTML = [
@@ -1426,7 +1426,7 @@ function renderSap() {
   const limpa = () => { ["#sap-canais", "#t-sap", "#sap-nota", "#t-sap-mapa"].forEach((s) => ($(s).innerHTML = "")); $("#sap-mapa-cartao").hidden = true; $("#sap-sub").textContent = ""; };
   if (!sd || !S.sap.zsd042) {
     limpa();
-    $("#sap-kpis").innerHTML = `<div class="cartao largo vazio" style="grid-column:1/-1">${S.sap ? "Só a VL06O foi carregada." : "Ainda não há dados do SAP."} Para ver as remessas pendentes de integração e as bloqueadas, extraia a <b>ZSD042</b> pelo botão <b>Extração SAP</b> ou use <b>Importar base</b> com o arquivo da ZSD042 (.csv do robô ou .xlsx original).</div>`;
+    $("#sap-kpis").innerHTML = `<div class="cartao largo vazio" style="grid-column:1/-1">${S.sap ? "Só a VL06O foi carregada." : "Ainda não há dados do SAP."} Para ver as remessas pendentes de integração e as bloqueadas, extraia a <b>ZSD042</b> pelo botão <b>Extração SAP</b> ou use <b>Importar base</b> com o arquivo da ZSD042 (.csv do robô ou .xlsx original). <b>Se o robô não funcionar, exporte manualmente no SAP (ZSD042 e VL06O) e use Importar base</b>, em qualquer notebook.</div>`;
     return;
   }
   const canal = S.filtros.canal;
@@ -1794,12 +1794,70 @@ function envios() {
   }
   return l;
 }
+// ---- Token e repositório do notebook. Tudo o que lê/grava/apaga o token passa por estas três funções:
+//      para trocar a forma de obter o token (outro armazenamento, cofre, SSO...) basta mexer aqui.
+function obterToken() {
+  let token = "";
+  try { token = localStorage.getItem("cockpit-token") || ""; } catch {}
+  return { repo: repoPadrao(), token };
+}
+function guardarToken(repo, token) {
+  try { localStorage.setItem("cockpit-repo", repo); localStorage.setItem("cockpit-token", token); } catch {}
+}
+function removerToken() {
+  try { localStorage.removeItem("cockpit-token"); localStorage.removeItem("cockpit-repo"); localStorage.removeItem("cockpit-sap-pedido"); } catch {}
+}
+const ghH = (token) => ({ Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" });
+const MSG_SEM_CONFIG = "Abra o link da equipe uma vez neste notebook (peça no grupo do time).";
+
+// Link da equipe (#equipe=...): grava repo + token deste notebook e tira o fragmento da barra de endereço.
+// Fragmento nunca vai a servidor algum; o token nunca é escrito em log nem em mensagem de erro.
+async function validaTokenRepo(repo, token) {
+  try {
+    const r = await fetch(`https://api.github.com/repos/${repo}`, { headers: ghH(token), cache: "no-store" });
+    if (!r.ok) return false;
+    const j = await r.json().catch(() => ({}));
+    return !(j && j.permissions && j.permissions.push === false);   // precisa de escrita para publicar
+  } catch { return false; }
+}
+async function aplicaLinkEquipe() {
+  const { payload, resto } = CockpitEquipe.extrairDoHash(location.hash);
+  if (payload == null) return;
+  history.replaceState(null, "", location.pathname + location.search + resto);   // some da barra de endereço na hora
+  const cfg = CockpitEquipe.decodificar(payload);
+  if (!cfg.ok || !(await validaTokenRepo(cfg.repo, cfg.token))) return toast("Link da equipe inválido ou expirado — peça um novo link");
+  guardarToken(cfg.repo, cfg.token);
+  atualizaPubConfig();
+  toast("Este notebook está configurado para publicar para o time ✓");
+}
+
+function atualizaPubConfig() {
+  const { repo, token } = obterToken();
+  $("#pub-config").hidden = !token;
+  $("#pub-sem-config").hidden = !!token;
+  $("#pub-repo-txt").textContent = repo;
+  $("#pub-link-wrap").hidden = true; $("#pub-link").value = "";
+}
 $("#btn-publicar").onclick = () => {
   $("#pub-repo").value = repoPadrao();
-  try { $("#pub-token").value = localStorage.getItem("cockpit-token") || ""; $("#pub-lembrar").checked = !!$("#pub-token").value; } catch {}
+  $("#pub-token").value = ""; $("#pub-lembrar").checked = true;
+  $("#pub-manual").open = false;
   $("#pub-erro").hidden = true;
+  atualizaPubConfig();
   $("#pub-resumo").textContent = `Será enviado: ${envios().map((x) => x.rot).join(" e ")}.`;
   $("#dlg-publicar").showModal();
+};
+$("#pub-gerar-link").onclick = async () => {
+  const { repo, token } = obterToken();
+  if (!token) return;
+  const link = CockpitEquipe.montarLink(location.href, { repo, token });
+  $("#pub-link").value = link; $("#pub-link-wrap").hidden = false;
+  try { await navigator.clipboard.writeText(link); $("#pub-link-msg").textContent = "Link copiado."; }
+  catch { $("#pub-link").select(); $("#pub-link-msg").textContent = "Copie o link acima (Ctrl+C)."; }
+};
+$("#pub-remover").onclick = () => {
+  if (!confirm("Remover a configuração deste notebook? Para publicar de novo será preciso abrir o link da equipe.")) return;
+  removerToken(); atualizaPubConfig(); toast("Configuração removida deste notebook.");
 };
 // envia uma base crua (já sem dados pessoais) para data/entrada/ do repositório
 async function enviaAoGitHub(repo, token, { bytes, nome, msg }) {
@@ -1807,7 +1865,7 @@ async function enviaAoGitHub(repo, token, { bytes, nome, msg }) {
   const b64 = b64DeBuffer(gz);
   const caminho = `data/entrada/${nome.replace(/[^\w.\-]/g, "_")}.gz`;
   const api = `https://api.github.com/repos/${repo}/contents/${caminho}`;
-  const h = { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" };
+  const h = ghH(token);
   let sha;
   const ex = await fetch(api, { headers: h });
   if (ex.ok) sha = (await ex.json()).sha;
@@ -1820,20 +1878,23 @@ async function enviaAoGitHub(repo, token, { bytes, nome, msg }) {
 $("#form-publicar").addEventListener("submit", async (e) => {
   if (e.submitter?.value !== "ok") return;
   e.preventDefault();
-  const repo = $("#pub-repo").value.trim(), token = $("#pub-token").value.trim();
+  let { repo, token } = obterToken();
+  const manual = $("#pub-token").value.trim();
+  if (!token && !manual) { $("#pub-erro").textContent = MSG_SEM_CONFIG; $("#pub-erro").hidden = false; return; }
   const btn = $("#pub-ok"); btn.disabled = true; btn.textContent = "Enviando…";
   try {
-    try {
-      localStorage.setItem("cockpit-repo", repo);
-      if ($("#pub-lembrar").checked) localStorage.setItem("cockpit-token", token); else localStorage.removeItem("cockpit-token");
-    } catch {}
+    if (!token) {                                   // plano B: token colado à mão
+      repo = $("#pub-repo").value.trim(); token = manual;
+      if (!repo) throw new Error("Informe o repositório (dono/nome).");
+      if ($("#pub-lembrar").checked) guardarToken(repo, token); else try { localStorage.setItem("cockpit-repo", repo); } catch {}
+    }
     const lista = envios();
     const extMain = S.origem === "local" ? S.dash.meta.data_extracao : null;
     const extCub = S.cubLocal && S.cub ? S.cub.meta.data_extracao : null;
     for (const x of lista) await enviaAoGitHub(repo, token, x);   // base crua com os dados pessoais esvaziados (repositório público)
     $("#dlg-publicar").close();
-    toast("Enviado. O GitHub está processando; o painel atualiza sozinho em 1–2 min.");
-    aguardaPublicacao(extMain, extCub, S.sapLocal.map((x) => x.nomeEnvio));
+    avisoPublicacao("ok", "Publicado para todos ✓ — o painel do time atualiza em ~2 min");
+    aguardaPublicacao(repo, extMain, extCub, S.sapLocal.map((x) => x.nomeEnvio));
   } catch (err) {
     $("#pub-erro").textContent = err.message; $("#pub-erro").hidden = false;
   } finally { btn.disabled = false; btn.textContent = "Enviar base"; }
@@ -1843,19 +1904,37 @@ function b64DeBuffer(buf) {
   for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000));
   return btoa(s);
 }
-function aguardaPublicacao(extMain, extCub, sapNomes = []) {
+// faixa fixa (não some sozinha como o toast): nivel "ok" | "aguarda" | "aviso"
+function avisoPublicacao(nivel, texto, acao) {
+  const f = $("#faixa-publicado");
+  f.dataset.nivel = nivel;
+  $("#faixa-publicado-texto").textContent = texto;
+  const b = $("#faixa-publicado-acao");
+  b.hidden = !acao; if (acao) { b.textContent = acao.rot; b.onclick = acao.fn; }
+  f.hidden = false;
+}
+$("#faixa-publicado-fechar").onclick = () => { $("#faixa-publicado").hidden = true; };
+// confere a cada 15 s (até ~10 min) se o data/*.json publicado já traz o que foi enviado (leitura do site, sem token)
+const PUB_INTERVALO_MS = 15000, PUB_MAX_TENTATIVAS = 40;
+let tPub = null;
+function aguardaPublicacao(repo, extMain, extCub, sapNomes = []) {
+  clearInterval(tPub);
   let n = 0;
-  const t = setInterval(async () => {
-    if (++n > 40) return clearInterval(t);
+  tPub = setInterval(async () => {
+    if (++n > PUB_MAX_TENTATIVAS) {
+      clearInterval(tPub);
+      return avisoPublicacao("aviso", "Enviado, mas o painel do time ainda não mostrou a base nova. Confira o andamento no GitHub (aba Actions).",
+        { rot: "Abrir Actions", fn: () => window.open(`https://github.com/${repo}/actions`, "_blank", "noopener") });
+    }
     const d = extMain ? await carregaPublicado(true) : null;
     const c = extCub ? await buscaCubagem() : null;
     const s = sapNomes.length ? await buscaSap() : null;
     const sapOk = !sapNomes.length || (s && sapNomes.every((nm) => [s.meta.zsd042 && s.meta.zsd042.arquivo, s.meta.vl06o && s.meta.vl06o.arquivo].includes(nm)));
     if ((!extMain || (d && d.meta.data_extracao >= extMain)) && (!extCub || (c && c.meta.data_extracao >= extCub)) && sapOk) {
-      clearInterval(t);
-      toast("Publicado para o time ✔", { rot: "Ver versão publicada", fn: () => carregaPublicado() });
+      clearInterval(tPub);
+      avisoPublicacao("ok", "Painel do time atualizado ✓", { rot: "Ver versão publicada", fn: () => { $("#faixa-publicado").hidden = true; carregaPublicado(); } });
     }
-  }, 15000);
+  }, PUB_INTERVALO_MS);
 }
 
 // verifica a cada 3 min se há base nova publicada
@@ -1990,8 +2069,8 @@ $("#btn-sap").onclick = async () => {
   await carregaCfgSap();
   sapxPreenche();
   $("#sapx-repo").value = repoPadrao();
-  $("#sapx-token").value = lsGet("cockpit-token") || SAPX.token || "";
-  $("#sapx-lembrar").checked = !!lsGet("cockpit-token");
+  $("#sapx-token").value = obterToken().token || SAPX.token || "";
+  $("#sapx-lembrar").checked = !!obterToken().token;
   $("#sapx-erro").hidden = true;
   $("#dlg-sap").showModal();
   sapxRender();
@@ -2019,7 +2098,7 @@ $("#form-sap").addEventListener("submit", async (e) => {
   btn.disabled = true; btn.textContent = "Enviando…";
   try {
     lsSet("cockpit-repo", repo);
-    if ($("#sapx-lembrar").checked) lsSet("cockpit-token", token); else lsDel("cockpit-token");
+    if ($("#sapx-lembrar").checked) guardarToken(repo, token); else lsDel("cockpit-token");
     SAPX.token = token;
     const corpo = await gravaPedidoSap(repo, token, transacoes);
     SAPX.pedido = { id: corpo.id, solicitado_em: corpo.solicitado_em, transacoes, repo, expirou: false };
@@ -2034,8 +2113,8 @@ $("#form-sap").addEventListener("submit", async (e) => {
 (function retomaSap() {
   try {
     const s = JSON.parse(lsGet("cockpit-sap-pedido") || "null");
-    if (!s || (Date.now() - Date.parse(s.solicitado_em)) / 60000 > 30 || !lsGet("cockpit-token")) return;
-    SAPX.pedido = s; SAPX.token = lsGet("cockpit-token");
+    if (!s || (Date.now() - Date.parse(s.solicitado_em)) / 60000 > 30 || !obterToken().token) return;
+    SAPX.pedido = s; SAPX.token = obterToken().token;
     carregaCfgSap().then(sapxIniciaConsulta);
   } catch {}
 })();
@@ -2114,6 +2193,7 @@ function abaDoHash() {
   if (b && a !== S.aba) b.click();
 }
 addEventListener("hashchange", abaDoHash);
+aplicaLinkEquipe();   // antes de abaDoHash: tira #equipe=... da barra de endereço e preserva a aba (#transf)
 abaDoHash();
 carregaPublicado();
 })();
