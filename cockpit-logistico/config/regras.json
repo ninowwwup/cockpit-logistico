@@ -46,6 +46,31 @@
     "colunas_a_esvaziar": ["Destinatário", "CNPJ/CPF do Destinatário", "CNPJ da Entrega", "Entrega", "Motorista"]
   },
 
+  "sap": {
+    "_comentario": "Bases do SAP: ZSD042 (remessas liberadas/bloqueadas para faturamento) e VL06O (remessas de saída, com status da saída de mercadorias). Detectadas pelas colunas; cruzam com o WMS pela Remessa = Pedido de Venda.",
+    "canais_distribuicao": { "24": "E-COMMERCE", "40": "LOJAS", "19": "GARANTIA" },
+    "status": {
+      "pendente": "0. Pendente de integração no WMS",
+      "bloqueada": "Bloqueada no SAP",
+      "fora_periodo": "Fora do período da base WMS",
+      "no_wms": "Integrada no WMS",
+      "sem_base_wms": "Sem base WMS para cruzar"
+    },
+    "texto_lista_bloqueada": "BLOQUEAD",
+    "texto_lista_liberada": "LIBERAD",
+    "status_sm": { "C": "Concluído", "A": "Aberto (não faturado)", "sem": "Sem VL06O" },
+    "incoterm_fob": "FOB",
+    "margem_cobertura_horas": 0,
+    "idade_pendente_atencao_horas": 4,
+    "idade_pendente_critica_horas": 24,
+    "extracao": {
+      "zsd042_dias_antes": 7, "zsd042_dias_depois": 0,
+      "vl06o_dias_antes": 0, "vl06o_dias_depois": 7,
+      "robo_visto_aviso_horas": 2, "consulta_segundos": 20, "consulta_max_minutos": 30
+    },
+    "colunas_a_esvaziar": ["Nome", "Preço crédito", "Recebedor mercadoria", "Nome recebedor merc.", "Criado por"]
+  },
+
   "dias_leadtime": 7,
   "dias_series": 21,
 
@@ -54,6 +79,7 @@
     "anonimizar_destinatario_na_bruta": true,
     "remover_destinatario_na_publicacao": true,
     "publicar_lista_pedidos_abertos": true,
-    "anonimizar_cubagem_na_bruta": true
+    "anonimizar_cubagem_na_bruta": true,
+    "anonimizar_sap_na_bruta": true
   }
 }
