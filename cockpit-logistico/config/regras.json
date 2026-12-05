@@ -1,6 +1,6 @@
 {
   "_comentario": "Parâmetros de tratamento da base Senior WMS. Edite aqui para mudar regras sem mexer no código.",
-  "versao_regras": "2026-12-05",
+  "versao_regras": "2026-12-06",
 
   "transportadoras_excluidas": ["O PROPRIO"],
   "destinatarios_internos": ["SPRINGER CARRIER LTDA"],
@@ -44,8 +44,7 @@
     "rotulo_sem_transportadora": "(sem transportadora)",
     "bruto_inclui_transportadoras_excluidas": true,
     "cobertura_minima_pct": 0.9,
-    "aviso_defasagem_horas": 24,
-    "colunas_a_esvaziar": ["Destinatário", "CNPJ/CPF do Destinatário", "CNPJ da Entrega", "Entrega", "Motorista"]
+    "aviso_defasagem_horas": 24
   },
 
   "sap": {
@@ -69,19 +68,31 @@
       "zsd042_dias_antes": 7, "zsd042_dias_depois": 0,
       "vl06o_dias_antes": 0, "vl06o_dias_depois": 7,
       "robo_visto_aviso_horas": 2, "consulta_segundos": 20, "consulta_max_minutos": 30
-    },
-    "colunas_a_esvaziar": ["Nome", "Preço crédito", "Recebedor mercadoria", "Nome recebedor merc.", "Criado por"]
+    }
   },
 
   "dias_leadtime": 7,
   "dias_series": 21,
 
+  "colunas_publicaveis": {
+    "_comentario": "LISTA BRANCA do que é guardado no repositório público (base crua) e enviado pelo navegador: só as colunas que o pipeline realmente usa. Qualquer outra coluna (valor da NF, cidade/UF, observação, usuários, CNPJ, nome do cliente, preço, recebedor...) é DESCARTADA, inclusive colunas novas que o WMS/SAP passe a exportar. Nomes comparados sem acento, pontuação e caixa. Para o Cockpit passar a usar uma coluna nova, ela precisa ser incluída aqui.",
+    "base": ["Depositante", "Pedido de Venda", "Nota Fiscal", "Classificação Tipo Pedido", "Destinatário", "Onda", "Status", "Transportadora", "Carga", "Qtde Uni", "Qtde SKU", "Qtde Volume", "Cadastrada em", "Emitido em", "Onda Gerada em", "Separado em", "Conferido em", "Faturado em", "Expedido em"],
+    "cubagem": ["Pedido de Venda", "Nota Fiscal", "Carga", "Cubagem (m³)", "Transportadora", "Status da Nota Fiscal", "Cadastrada em"],
+    "sap_zsd042": ["Remessa", "Tipo de Lista", "Data de criação", "Criado em", "Hora da criação", "Canal distribuição", "Qtd.remessa", "Tipo doc.vendas", "Nome.1", "Transportadora", "Incoterms", "Incoterm", "Escritório de vendas", "Centro", "Depósito", "Bloq.Fat.Fornecimento"],
+    "sap_vl06o": ["Remessa", "St.mov.mercadorias", "Canal distribuição", "Qtd.remessa", "Centro", "Depósito", "Data SM"]
+  },
+
+  "sanidade_base": {
+    "_comentario": "Base principal PARCIAL (exportação interrompida ou com filtro errado) não substitui o painel publicado: fica no histórico e o painel avisa que manteve a base anterior. Parcial = menos de 'minimo_pct_linhas_anterior' das linhas da base anterior, ou janela de datas começando mais de 'max_atraso_inicio_horas' depois da anterior.",
+    "ativa": true,
+    "minimo_pct_linhas_anterior": 0.5,
+    "max_atraso_inicio_horas": 48
+  },
+
   "privacidade": {
-    "_comentario": "Repositório público: o nome do cliente (Destinatário) nunca é enviado ao GitHub.",
-    "anonimizar_destinatario_na_bruta": true,
+    "_comentario": "Repositório público: o nome do cliente (Destinatário) nunca é enviado ao GitHub. Na base crua o nome de cliente vira o marcador abaixo (só destinatário interno de transferência é mantido), o que faz reprocessar a crua dar o mesmo resultado que a original. A anonimização é sempre aplicada (não há chave para desligar).",
+    "marcador_cliente": "(CLIENTE)",
     "remover_destinatario_na_publicacao": true,
-    "publicar_lista_pedidos_abertos": true,
-    "anonimizar_cubagem_na_bruta": true,
-    "anonimizar_sap_na_bruta": true
+    "publicar_lista_pedidos_abertos": true
   }
 }
