@@ -181,10 +181,12 @@ def test_bruto_pode_deixar_de_fora_as_transportadoras_excluidas(regras):
 # ----------------------------------------------------------------------------- privacidade
 def test_anonimizacao_esvazia_so_as_colunas_pessoais(regras):
     conteudo = cub_bytes([cub_linha("1", "1", "1,500"), cub_linha("2", "2", "2,500")])
-    anon, _ = cockpit.anonimizar_cubagem(conteudo, "x.csv", regras["cubagem"]["colunas_a_esvaziar"])
+    anon, _ = cockpit.anonimizar_cubagem(conteudo, "x.csv", regras)
     rows = list(csv.DictReader(io.StringIO(anon.decode("utf-8-sig"))))
-    for r in rows:
-        assert [r[c] for c in ("Destinatário", "CNPJ/CPF do Destinatário", "CNPJ da Entrega", "Entrega", "Motorista")] == [""] * 5
+    for r in rows:   # só a lista branca: as colunas pessoais são descartadas, não esvaziadas
+        assert set(r) <= set(regras["colunas_publicaveis"]["cubagem"])
+        for c in ("Destinatário", "CNPJ/CPF do Destinatário", "CNPJ da Entrega", "Entrega", "Motorista"):
+            assert c not in r
     assert [r["Cubagem (m³)"] for r in rows] == ["1,500", "2,500"]
     assert [r["Transportadora"] for r in rows] == ["BRASPRESS TRANSPORTES URGENTES LTDA"] * 2
     for nome in (b"CLIENTE SECRETO", b"12.345.678", b"MOTORISTA FULANO", b"ENTREGA DO CLIENTE"):

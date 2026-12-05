@@ -43,16 +43,18 @@ def test_dashboard_publica_transferencias_com_destinatario(regras):
 
 def test_anonimizacao_mantem_destinatario_so_das_transferencias():
     conteudo = csv_bytes(_linhas())
-    anon, _ = cockpit.anonimizar_bruta(conteudo, "x.csv", manter_transportadoras={PROPRIO})
+    anon, _ = cockpit.anonimizar_bruta(conteudo, "x.csv", manter_transportadoras={PROPRIO},
+                                       manter_destinatarios={"LOJA MIDEA SP", "CD EXTREMA"})
     rows = list(csv.DictReader(io.StringIO(anon.decode("utf-8-sig"))))
     dest = {r["Pedido de Venda"]: r["Destinatário"] for r in rows}
-    assert dest == {"1": "", "T1": "LOJA MIDEA SP", "T2": "CD EXTREMA"}
+    assert dest == {"1": "(CLIENTE)", "T1": "LOJA MIDEA SP", "T2": "CD EXTREMA"}
 
 
-def test_anonimizacao_sem_excecao_continua_esvaziando_tudo():
-    anon, _ = cockpit.anonimizar_bruta(csv_bytes(_linhas()), "x.csv")
+def test_anonimizacao_sem_lista_de_internos_nao_deixa_nome_nenhum():
+    """Sem destinatários internos configurados ninguém é interno: falha fechada (nunca aberta)."""
+    anon, _ = cockpit.anonimizar_bruta(csv_bytes(_linhas()), "x.csv", manter_transportadoras={PROPRIO})
     rows = list(csv.DictReader(io.StringIO(anon.decode("utf-8-sig"))))
-    assert {r["Destinatário"] for r in rows} == {""}
+    assert {r["Destinatário"] for r in rows} == {"(CLIENTE)"}
 
 
 def test_destinatario_externo_de_o_proprio_e_apagado_e_marcado_como_retirada(regras):

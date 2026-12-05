@@ -313,17 +313,20 @@ def test_nada_pessoal_chega_ao_historico_nem_ao_publicado(tmp_path, regras):
     assert "RODONAVES" in tudo                                      # a transportadora (Nome.1) fica
     bruta = next((dados / "historico_sap").glob("*/*ZSD042*/bruta.csv.gz"))
     cab = gzip.decompress(bruta.read_bytes()).decode("utf-8-sig").splitlines()[0]
-    assert "Nome;" in cab and "Nome.1" in cab                       # colunas ficam, conteúdo é que sai
+    assert "Nome;" not in cab and "Nome.1" in cab                   # lista branca: a coluna do cliente nem existe mais
+    assert "Região" not in cab and "Preço" not in cab
 
 
-def test_anonimizacao_esvazia_so_o_conteudo_das_colunas_pessoais(regras):
+def test_anonimizacao_guarda_so_a_lista_branca_de_colunas(regras):
     anon, _ = cockpit.anonimizar_sap(zsd_csv([zl("1"), zl("2")]), "x.csv", regras=regras)
     d = pd.read_csv(io.BytesIO(anon), sep=";", dtype=str, encoding="utf-8-sig")
-    assert d["Nome"].isna().all() and d["Preço crédito"].isna().all()
+    assert "Nome" not in d.columns and "Preço crédito" not in d.columns and "Região" not in d.columns
+    assert set(d.columns) <= set(regras["colunas_publicaveis"]["sap_zsd042"])
     assert set(d["Nome.1"]) == {"RODONAVES"} and list(d["Remessa"]) == ["1", "2"]
     anon_x, nome = cockpit.anonimizar_sap(xlsx([vl("1")], COLS_VL), "VL06O.xlsx", regras=regras)
     d = pd.read_csv(io.BytesIO(anon_x), sep=";", dtype=str, encoding="utf-8-sig")
-    assert nome == "VL06O.csv" and d["Recebedor mercadoria"].isna().all() and d["Criado por"].isna().all()
+    assert nome == "VL06O.csv" and "Recebedor mercadoria" not in d.columns and "Criado por" not in d.columns
+    assert set(d.columns) <= set(regras["colunas_publicaveis"]["sap_vl06o"])
     assert d["Centro"].iloc[0] == "B101"
 
 
@@ -389,3 +392,18 @@ def test_vl06o_xlsx_original_chega_ate_a_saida_de_mercadorias(regras):
     t = tab(sap["transferencias"]).set_index("Pedido de Venda")
     assert (t.loc["8000000001", "SM"], t.loc["8000000001", "Saída Mercads."]) == ("Concluído", "2026-12-08")
     assert t.loc["8000000002", "Data SM"] == "2026-12-10" and pd.isna(t.loc["8000000002", "Saída Mercads."])
+
+
+def test_remessa_de_pedido_removido_pela_regra_de_deposito_nao_e_pendente(regras):
+    """Pedido que o WMS recebeu mas o Cockpit não acompanha (outro depósito) não é 'Pendente de integração'."""
+    ls = [linha("8000000001", cad="01/12/2026 08:00:00"),
+          linha("8000000005", classif="B124_B999 - OUTRO DEPOSITO", cad="01/12/2026 08:00:00")]
+    base, dash = cockpit.processar(csv_bytes(ls), "Exportacao_1796434817321.csv", regras)
+    assert list(base["Pedido de Venda"]) == ["8000000001"]
+    assert dash["qualidade"]["pedidos_fora_do_escopo"] == ["8000000001"[:-1] + "5"]
+    sap = sap_de(regras, [zl("8000000001"), zl("8000000005"), zl("8000000009")], w=cockpit.wms_para_sap(dash, base))
+    z = tab(sap["zsd042"]["remessas"]).set_index("Remessa")
+    assert "8000000005" not in z.index and "8000000001" not in z.index           # só aparece o que exige ação
+    assert list(z.index) == ["8000000009"] and z.loc["8000000009", "Status SAP"] == "0. Pendente de integração no WMS"
+    resumo = tab(sap["zsd042"]["resumo"])
+    assert resumo.loc[resumo["Status SAP"] == "Integrada no WMS", "remessas"].sum() == 2
