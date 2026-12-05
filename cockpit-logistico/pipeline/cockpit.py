@@ -450,6 +450,57 @@ def _stats_horas(s: pd.Series) -> dict:
             "p90": round(float(s.quantile(0.9)), 2), "media": round(float(s.mean()), 2)}
 
 
+def _leadtime_por_pedido(b: pd.DataFrame, regras: dict, dia_ref: pd.Timestamp) -> dict:
+    """Tempo (horas) de cada passo do processo, pedido a pedido, para recalcular o lead time no painel
+    ao filtrar por Status WMS, canal ou centro (mediana e p90 não se somam entre grupos).
+
+    Escopo: pedidos em aberto (etapas 1–5) e expedidos nos últimos `dias_leadtime` dias, o mesmo
+    universo da tabela de lead time. Formato compacto: dimensões em dicionário e uma linha por pedido
+    [canal, centro, depósito, status WMS, min do passo 1 … min do total], com null quando o passo não ocorreu."""
+    n_lt = int(regras.get("dias_leadtime", 7))
+    em_aberto = b["Status Cockpit"].isin(regras["status_no_acompanhamento"])
+    recentes = b["Expedido em"].notna() & (b["Expedido em"] >= dia_ref - pd.Timedelta(days=n_lt - 1))
+    x = b[em_aberto | recentes]
+    # minutos inteiros (precisão de 1 min, menor que horas com casas decimais); negativos viram vazio
+    minutos = pd.DataFrame({nome: (x[c] - x[a]).dt.total_seconds() / 60 for nome, a, c in ETAPAS})
+    minutos = minutos.where(minutos >= 0).round()
+    manter = minutos.notna().any(axis=1)
+    x, minutos = x[manter], minutos[manter]
+    dims = {}
+    codigos = {}
+    for col in ("Canal", "Centro", "Depósito", "Status WMS"):
+        cat = x[col].fillna("(vazio)").astype(str)
+        dims[col] = sorted(cat.unique())
+        codigos[col] = cat.map({v: i for i, v in enumerate(dims[col])})
+    etapa_wms = x.assign(_w=x["Status WMS"].fillna("(vazio)").astype(str)).groupby("_w")["Status Cockpit"].agg(
+        lambda s: str(s.mode().iloc[0]))
+    linhas = pd.concat([pd.DataFrame(codigos, index=x.index), minutos], axis=1)
+    linhas = linhas.astype(object).where(linhas.notna(), None)
+    linhas = [[None if v is None else int(v) for v in r] for r in linhas.values.tolist()]
+    return {
+        "etapas": [n for n, _, _ in ETAPAS],
+        "dims": {**dims, "etapa_status_wms": [etapa_wms[w] for w in dims["Status WMS"]]},
+        "unidade": "min",
+        "rows": linhas,
+        "janela_dias": n_lt,
+    }
+
+
+def recalcular_leadtime(lt: dict, status_wms=None, canais=None, centros=None, depositos=None) -> list[dict]:
+    """Recalcula mediana/p90/n de cada passo para o recorte pedido (listas; None = sem filtro).
+    Mesma conta que o painel faz no navegador sobre `leadtime_status`."""
+    d = lt["dims"]
+    def idx(col, vals):
+        return None if vals is None else {i for i, v in enumerate(d[col]) if v in set(vals)}
+    sel = [(0, idx("Canal", canais)), (1, idx("Centro", centros)), (2, idx("Depósito", depositos)), (3, idx("Status WMS", status_wms))]
+    rows = [r for r in lt["rows"] if all(s is None or r[i] in s for i, s in sel)]
+    out = []
+    for k, nome in enumerate(lt["etapas"]):
+        st = _stats_horas(pd.Series([r[4 + k] for r in rows], dtype="float64") / 60)   # linhas em minutos
+        out.append({"etapa": nome, **st})
+    return out
+
+
 def construir_dashboard(base: pd.DataFrame, qualidade: dict, data_ext: datetime,
                         regras: dict, nome_arquivo: str = "", anterior: pd.DataFrame | None = None,
                         ext_anterior: datetime | None = None,
@@ -472,6 +523,13 @@ def construir_dashboard(base: pd.DataFrame, qualidade: dict, data_ext: datetime,
     acomp_wms = (ab.groupby(dims + ["_dia", "Status Cockpit", "Status WMS"], dropna=False)
                    .size().rename("pedidos").reset_index()
                    .rename(columns={"_dia": "data", "Status Cockpit": "status", "Status WMS": "status_wms"}))
+
+    # 1b2) Etapa × canal × centro × depósito × situação do prazo (filtros próprios de "Pedidos em aberto por etapa").
+    #      Agregado independente da lista de pedidos, que pode não ser publicada (privacidade).
+    etapa_prazo = (ab.assign(_sit=ab["Situação prazo"].fillna("Sem situação"))
+                     .groupby(dims + ["Status Cockpit", "_sit"], dropna=False)
+                     .size().rename("pedidos").reset_index()
+                     .rename(columns={"Status Cockpit": "status", "_sit": "situacao"}))
 
     # 1c) Transportadora × canal/centro/depósito (para conferir a atuação) ----
     tm = b.assign(_ab=b["Status Cockpit"].isin(abertos_status),
@@ -664,6 +722,8 @@ def construir_dashboard(base: pd.DataFrame, qualidade: dict, data_ext: datetime,
         "series": _registros(series),
         "hora": _registros(hora),
         "leadtime": lead,
+        "leadtime_status": _leadtime_por_pedido(b, regras, dia_ref),
+        "etapa_prazo": _registros(etapa_prazo),
         "transportadoras": _registros(transp),
         "sla": _registros(sla),
         "comparativo": comparativo,
