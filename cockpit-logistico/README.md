@@ -91,6 +91,14 @@ Quando termina, o robô envia `SAP_ZSD042_<epoch ms>.csv` e `SAP_VL06O_<epoch ms
 
 Parâmetros em `config/regras.json › sap` (canais, rótulos dos status, margem da cobertura, idade que muda a cor da pendência, intervalos padrão e tempos de consulta, colunas a esvaziar).
 
+## Visão gerencial (aba Visão)
+
+Leitura da manhã em três blocos: **KPIs** que pedem ação (em operação, atrasados e em risco, faturado aguardando coleta, faturados e expedidos hoje contra ontem até a mesma hora, % no prazo), **onde está a urgência** e **tendências**.
+
+- **Pedidos em aberto por etapa** tem filtros próprios de **canal** e **centro** (multisseleção; os centros vêm dos dados e respeitam o depósito escolhido no topo). Cada etapa mostra o total e a divisão *atrasado / em risco / no prazo*; a etapa com mais atrasados fica destacada e dá para ordenar por urgência. Clicar numa etapa ou num selo abre *Pedidos em aberto* já filtrado. Fonte: `etapa_prazo` no `dashboard.json` (etapa × canal × centro × depósito × situação do prazo).
+- **Lead time por etapa** pode ser filtrado por **Status WMS** (e pelos filtros de canal, centro e depósito do topo). O painel recalcula mediana e p90 de cada passo (Referência → Onda → Separado → Conferido → Faturado → Expedido) no navegador a partir de `leadtime_status`: um registro por pedido (em aberto ou expedido nos últimos `dias_leadtime` dias), com os tempos de cada passo em minutos. Mediana e p90 não se somam entre grupos, por isso o dado é por pedido. `cockpit.recalcular_leadtime` faz a mesma conta em Python (usada nos testes).
+- Bases publicadas antes destes campos continuam abrindo: as etapas são reconstruídas da lista de pedidos e o lead time volta à tabela fixa de expedidos até a próxima base processada.
+
 ## Regras de tratamento (`config/regras.json`)
 
 1. Remove a transportadora **O PROPRIO** (transferências entre filiais).
