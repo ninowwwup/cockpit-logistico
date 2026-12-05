@@ -1,0 +1,120 @@
+"""Painel (site/): CSP, link da equipe, toast sem HTML, CSV seguro, service worker e worker. Usa o node quando existe."""
+import base64
+import hashlib
+import json
+import re
+import shutil
+import subprocess
+import sys
+
+import pytest
+
+from conftest import RAIZ
+
+SITE = RAIZ / "site"
+NODE = shutil.which("node")
+sys.path.insert(0, str(RAIZ / "pipeline"))
+import processar  # noqa: E402
+
+
+def _node(js: str):
+    r = subprocess.run([NODE, "-e", js], capture_output=True, text=True, encoding="utf-8", timeout=30)
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout)
+
+
+def _html(p):
+    return p.read_text("utf-8").replace("\r\n", "\n")
+
+
+def _csp(html):
+    return re.search(r'<meta http-equiv="Content-Security-Policy" content="([^"]+)"', html).group(1)
+
+
+def test_csp_no_index_e_hash_do_script_inline():
+    html = _html(SITE / "index.html")
+    csp = _csp(html)
+    corpo = re.search(r"<script>(.*?)</script>", html, re.S).group(1)
+    h = base64.b64encode(hashlib.sha256(corpo.encode("utf-8")).digest()).decode()
+    assert f"'sha256-{h}'" in csp, "o script inline do tema mudou: atualize o hash da CSP no index.html"
+    assert "'unsafe-inline'" not in csp.split("style-src")[0]                 # nenhum script inline liberado
+    for dominio in ("https://cdn.jsdelivr.net", "https://api.github.com", "https://raw.githubusercontent.com"):
+        assert dominio in csp
+    assert "object-src 'none'" in csp and "worker-src 'self' blob:" in csp
+    assert len(re.findall(r"<script(?![^>]*\bsrc=)[^>]*>", html)) == 1        # só o do tema é inline
+
+
+def test_site_montado_mantem_o_hash_da_csp(tmp_path):
+    processar.build_site(tmp_path / "s", tmp_path / "d")
+    html = _html(tmp_path / "s" / "index.html")
+    corpo = re.search(r"<script>(.*?)</script>", html, re.S).group(1)
+    h = base64.b64encode(hashlib.sha256(corpo.encode("utf-8")).digest()).decode()
+    assert f"'sha256-{h}'" in _csp(html)
+    assert b"\r\n" not in (tmp_path / "s" / "index.html").read_bytes()
+    assert re.search(r'src="assets/app\.js\?v=[0-9a-f]{12}"', html)
+
+
+def test_toast_nao_usa_innerhtml_com_texto_externo():
+    js = (SITE / "assets" / "app.js").read_text("utf-8")
+    corpo = js[js.index("function toast("): js.index("// ====", js.index("function toast("))]
+    assert "innerHTML" not in corpo and "textContent" in corpo
+    assert "#toast\").innerHTML" not in js
+
+
+def test_worker_nao_guarda_promessa_rejeitada():
+    js = (SITE / "assets" / "worker.js").read_text("utf-8")
+    assert "pronto ??=" not in js and "openpyxlPronto ??=" not in js
+    assert "pronto = null" in js and "openpyxlPronto = null" in js
+
+
+def test_service_worker_versao_por_hash_e_revalidacao():
+    sw = (SITE / "sw.js").read_text("utf-8")
+    assert "__VERSAO__" in sw and "Date" not in sw                            # carimbada pelo build, nunca por data
+    assert 'cache: "no-cache"' in sw
+    assert "?v=${VERSAO}" in sw
+
+
+@pytest.mark.skipif(not NODE, reason="node não instalado")
+def test_link_da_equipe_so_vale_para_o_repositorio_do_site():
+    js = f"""
+const E = require({json.dumps(str(SITE / "assets" / "equipe.js"))});
+const tok = "A".repeat(30);
+const mk = (repo) => E.codificar({{ repo, token: tok }});
+const r = (p, esp) => E.decodificar(p, esp);
+console.log(JSON.stringify({{
+  mesmo: r(mk("dono/painel"), "dono/painel").ok,
+  caixa: r(mk("Dono/Painel"), "dono/painel").ok,
+  outro: r(mk("atacante/painel"), "dono/painel"),
+  semOrigem: r(mk("dono/painel"), "").ok,
+  semArg: r(mk("dono/painel")).ok,
+}}));
+"""
+    r = _node(js)
+    assert r["mesmo"] and r["caixa"] and r["semArg"]
+    assert not r["outro"]["ok"] and "outro repositório" in r["outro"]["erro"]
+    assert "A" * 30 not in r["outro"]["erro"]                                 # nunca devolve o token
+    assert not r["semOrigem"]                                                 # fora do GitHub Pages, nada é aceito
+
+
+@pytest.mark.skipif(not NODE, reason="node não instalado")
+def test_csv_neutraliza_formula_e_preserva_numero():
+    js_app = (SITE / "assets" / "app.js").read_text("utf-8")
+    ini = js_app.index("const NUM_PURO")
+    fim = js_app.index("function baixaCsv")
+    js = js_app[ini:fim] + """
+const e = ["=1+1", "+cmd|' /C calc'!A1", "-2+3", "@SUM(A1)", "\\tTAB", "\\rCR", "-3,5", "12", "texto", "", null, "=HYPERLINK(\\"x\\")"];
+console.log(JSON.stringify(e.map(celulaSegura)));
+"""
+    out = _node(js)
+    assert out[0] == "'=1+1" and out[1].startswith("'+cmd") and out[2] == "'-2+3" and out[3] == "'@SUM(A1)"
+    assert out[4] == "'\tTAB" and out[5] == "'\rCR"
+    assert out[6] == "-3,5" and out[7] == "12" and out[8] == "texto" and out[9] == "" and out[10] == ""
+    assert out[11].startswith("'=HYPERLINK")
+    # todo CSV baixado pelo painel passa por baixaCsv (que usa celulaSegura)
+    assert "celulaSegura(v)" in js_app[fim: fim + 400]
+
+
+def test_aguardar_publicacao_compara_com_o_nome_saneado_do_envio():
+    js = (SITE / "assets" / "app.js").read_text("utf-8")
+    assert "sapNomes.map(nomeSeguro)" in js and "nomeSeguro(nome)" in js
+    assert "lsDel(\"cockpit-token\")" not in js                               # o diálogo SAP não apaga o token da equipe
