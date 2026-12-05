@@ -1,0 +1,25 @@
+{
+  "github": {
+    "token": "COLE_AQUI_O_TOKEN_FINE_GRAINED_SO_DESTE_REPO",
+    "repo": "ninowwwup/cockpit-logistico",
+    "branch": "main"
+  },
+  "sap": {
+    "usuario": "SEU_USUARIO_SAP",
+    "layout_vl06o": "",
+    "exportacao": "pc",
+    "formato_pc": 0,
+    "numero": "auto",
+    "timeout_s": 300,
+    "manter_bruto": false
+  },
+  "pastas": { "saida": "saida", "logs": "logs" },
+  "ciclo": { "intervalo_s": 120, "heartbeat_min": 30 },
+  "agendado": {
+    "zsd042_dias_para_tras": 7,
+    "vl06o_dias_para_frente": 7,
+    "usar_ultimos_intervalos_solicitados": false,
+    "espera_max_sap_min": 20
+  },
+  "excel": { "permitir_encerrar_excel_travado": false, "timeout_s": 120 }
+}
