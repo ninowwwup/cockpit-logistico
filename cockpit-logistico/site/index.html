@@ -2,6 +2,7 @@
 <html lang="pt-BR">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-wK3BBmueqMG+EpRVgz0PdWAygIKRZfD5PYW6CFj2dJU=' 'wasm-unsafe-eval' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self' https://api.github.com https://raw.githubusercontent.com https://cdn.jsdelivr.net; worker-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Cockpit Logístico · Acompanhamento Geral</title>
 <meta name="description" content="Acompanhamento Geral da operação (Senior WMS): pedidos por etapa, aging, transportadoras e histórico de bases.">
@@ -88,6 +89,9 @@
       <button class="btn" id="faixa-publicado-acao" hidden></button>
       <button class="btn btn-icone" id="faixa-publicado-fechar" aria-label="Fechar aviso">✕</button>
     </div>
+  </div>
+  <div class="faixa faixa-pipeline" id="faixa-pipeline" data-nivel="aviso" role="status" aria-live="polite" hidden>
+    <span id="faixa-pipeline-texto"></span>
   </div>
   <div class="faixa faixa-offline" id="faixa-offline" hidden>
     <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 3l14 14M6.2 9.4A6 6 0 0 1 10 8m3.9 1.5a6 6 0 0 1 1.6 1.2M2.6 7.2A10 10 0 0 1 6 5.3m4-.3a10 10 0 0 1 7.4 2.2M8 12.6a3 3 0 0 1 4 0M10 15.5h.01"/></svg>
