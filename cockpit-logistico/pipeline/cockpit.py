@@ -33,16 +33,44 @@ COLUNAS_ESPERADAS = [
 COLS_DATA = ["Cadastrada em", "Emitido em", "Onda Gerada em", "Separado em",
              "Conferido em", "Faturado em", "Expedido em"]
 COLS_QTD = ["Qtde Uni", "Qtde SKU", "Qtde Volume"]
+# Data de referência do pedido (início da contagem de idade, prazo e lead time), derivada por canal
+# (regras.json › data_referencia_por_canal): E-COMMERCE = 'Emitido em' (só data), LOJAS/GARANTIA = 'Cadastrada em'.
+COL_REF = "Data referência"
 
 # Etapas do fluxo para lead time (de -> para)
 ETAPAS = [
-    ("Cadastro → Onda", "Cadastrada em", "Onda Gerada em"),
+    ("Referência → Onda", COL_REF, "Onda Gerada em"),
     ("Onda → Separado", "Onda Gerada em", "Separado em"),
     ("Separado → Conferido", "Separado em", "Conferido em"),
     ("Conferido → Faturado", "Conferido em", "Faturado em"),
     ("Faturado → Expedido", "Faturado em", "Expedido em"),
-    ("Total (Cadastro → Expedido)", "Cadastrada em", "Expedido em"),
+    ("Total (Referência → Expedido)", COL_REF, "Expedido em"),
 ]
+
+
+def aplicar_data_referencia(df: pd.DataFrame, regras: dict) -> tuple[pd.DataFrame, pd.Series]:
+    """Acrescenta (ou refaz) a coluna 'Data referência' por canal. Devolve (df, caiu_no_cadastro).
+
+    Canal -> coluna de data em regras['data_referencia_por_canal'] (padrão: 'data_referencia_padrao', 'Cadastrada em').
+    Se a coluna do canal está vazia no pedido, usa 'Cadastrada em'; `caiu_no_cadastro` marca esses pedidos."""
+    cfg = regras.get("data_referencia_por_canal") or {}
+    padrao = regras.get("data_referencia_padrao", "Cadastrada em")
+    df = df.copy()
+    cad = df["Cadastrada em"]
+    ref = cad.copy()
+    caiu = pd.Series(False, index=df.index)
+    canal = df["Canal"] if "Canal" in df.columns else pd.Series(pd.NA, index=df.index)
+    col_do_canal = canal.map(lambda c: cfg.get(c, padrao) if isinstance(c, str) else padrao)
+    for nome in set(col_do_canal.dropna()):
+        if nome not in df.columns or nome == "Cadastrada em":
+            continue
+        m = col_do_canal == nome
+        ref = ref.where(~m, df[nome])
+        vazio = m & df[nome].isna() & cad.notna()
+        ref = ref.where(~vazio, cad)
+        caiu |= vazio
+    df[COL_REF] = ref
+    return df, caiu
 
 
 # ----------------------------------------------------------------------------- utilidades
@@ -220,6 +248,7 @@ def tratar(df_bruto: pd.DataFrame, regras: dict, nome_arquivo: str = ""):
     df["Depósito"] = partes[1].str.upper()
     df["Tipo Pedido"] = partes[2].str.strip()
     df["Canal"] = df["Depósito"].map(dep_canal)
+    df, _ = aplicar_data_referencia(df, regras)
 
     df["Transportadora"] = df["Transportadora"].map(_limpar_nome).replace("", pd.NA)
     df["Status WMS"] = df["Status"].astype("string").str.strip().str.upper()
@@ -258,6 +287,13 @@ def tratar(df_bruto: pd.DataFrame, regras: dict, nome_arquivo: str = ""):
     q["inconsistencias_datas"] = inc
     q["linhas_tratadas"] = int(len(df))
 
+    # Data de referência: pedidos cujo 'Emitido em' veio vazio e caíram para 'Cadastrada em' (por canal)
+    _, caiu = aplicar_data_referencia(df, regras)
+    q["data_referencia_fallback"] = {str(k): int(v) for k, v in df.loc[caiu, "Canal"].value_counts().items()}
+    cfg_ref = regras.get("data_referencia_por_canal") or {}
+    q["data_referencia_coluna"] = {c: cfg_ref.get(c, regras.get("data_referencia_padrao", "Cadastrada em"))
+                                   for c in regras.get("ordem_canais", [])}
+
     data_ext = extrair_data_exportacao(nome_arquivo)
     q["data_extracao_origem"] = "nome do arquivo" if data_ext else "maior data da base"
     if data_ext is None:
@@ -266,7 +302,7 @@ def tratar(df_bruto: pd.DataFrame, regras: dict, nome_arquivo: str = ""):
 
     ordem = ["Canal", "Centro", "Depósito", "Tipo Pedido", "Pedido de Venda", "Nota Fiscal",
              "Status WMS", "Status Cockpit", "Transportadora", "Onda", "Carga", "Destinatário",
-             *COLS_QTD, *COLS_DATA]
+             *COLS_QTD, *COLS_DATA, COL_REF]
     df = df[ordem].reset_index(drop=True)
     transf["Status Cockpit"] = transf["Status Cockpit"].fillna("0. Status não mapeado")
     transf["Centro"] = transf["Centro"].fillna("Sem classificação")
@@ -282,10 +318,10 @@ FATURADAS_PRAZO = ("5.", "6.")             # faturado aguardando coleta e expedi
 
 
 def classificar_prazo(base: pd.DataFrame, regras: dict, ref) -> pd.DataFrame:
-    """Acrescenta 'Prazo (h)', 'Limite prazo' e 'Situação prazo' (cadastro → faturamento, horas corridas).
+    """Acrescenta 'Prazo (h)', 'Limite prazo' e 'Situação prazo' (data de referência → faturamento, horas corridas).
 
     Abertos (etapas 1–4): No prazo / Em risco (idade ≥ prazo_risco_pct do prazo) / Atrasado (idade > prazo).
-    Sem data de cadastro → sem situação.
+    Sem data de referência → sem situação.
     Faturados (etapas 5–6): Faturado no prazo / Faturado fora do prazo; sem data → Sem data de faturamento.
     Cancelados e status não mapeados ficam sem situação."""
     b = base.copy()
@@ -293,11 +329,13 @@ def classificar_prazo(base: pd.DataFrame, regras: dict, ref) -> pd.DataFrame:
     risco = float(regras.get("prazo_risco_pct", 0.75))
     ref = pd.Timestamp(ref)
     b["Prazo (h)"] = b["Canal"].map(prazos).astype("float")
-    b["Limite prazo"] = b["Cadastrada em"] + pd.to_timedelta(b["Prazo (h)"], unit="h")
+    if COL_REF not in b.columns:
+        b, _ = aplicar_data_referencia(b, regras)
+    b["Limite prazo"] = b[COL_REF] + pd.to_timedelta(b["Prazo (h)"], unit="h")
     etapa = b["Status Cockpit"].astype(str).str[:2]
-    idade = (ref - b["Cadastrada em"]).dt.total_seconds() / 3600
-    gasto = (b["Faturado em"] - b["Cadastrada em"]).dt.total_seconds() / 3600
-    tem_cad = b["Cadastrada em"].notna()
+    idade = (ref - b[COL_REF]).dt.total_seconds() / 3600
+    gasto = (b["Faturado em"] - b[COL_REF]).dt.total_seconds() / 3600
+    tem_cad = b[COL_REF].notna()
     aberto = etapa.isin(ABERTAS_PRAZO) & b["Prazo (h)"].notna() & tem_cad
     faturado = etapa.isin(FATURADAS_PRAZO) & b["Prazo (h)"].notna() & tem_cad
     sit = pd.Series(pd.NA, index=b.index, dtype="object")
@@ -318,7 +356,7 @@ def ler_tratada(conteudo: bytes) -> pd.DataFrame:
     if conteudo[:2] == b"\x1f\x8b":
         conteudo = gzip.decompress(conteudo)
     df = pd.read_csv(io.BytesIO(conteudo), sep=";", dtype=str, encoding="utf-8-sig")
-    for c in COLS_DATA:
+    for c in [*COLS_DATA, COL_REF]:
         if c in df.columns:
             df[c] = pd.to_datetime(df[c], format="%d/%m/%Y %H:%M:%S", errors="coerce")
     return df
@@ -340,10 +378,12 @@ def comparar_bases(atual: pd.DataFrame, anterior: pd.DataFrame, regras: dict) ->
     _, st_map = _mapas(regras)
     dims = ["Canal", "Centro", "Depósito"]
     ant = anterior.drop_duplicates("Pedido de Venda", keep="last").copy()
+    if COL_REF not in ant.columns:  # tratada antiga, de antes da data de referência por canal
+        ant, _ = aplicar_data_referencia(ant, regras)
     remap = ant["Status WMS"].map(lambda x: st_map.get(normalizar_texto(x)))
     ant["Status Cockpit"] = remap.fillna(ant["Status Cockpit"])
-    datas = [c for c in COLS_DATA if c in atual.columns and c in ant.columns]
-    a = atual[["Pedido de Venda", *dims, "Status WMS", "Status Cockpit", "Cadastrada em", *datas[1:],
+    datas = [c for c in [COL_REF, *COLS_DATA] if c in atual.columns and c in ant.columns]
+    a = atual[["Pedido de Venda", *dims, "Status WMS", "Status Cockpit", COL_REF, *datas[1:],
                *(["Situação prazo"] if "Situação prazo" in atual.columns else [])]]
     p = ant[["Pedido de Venda", *dims, "Status WMS", "Status Cockpit", *datas]]
     m = a.merge(p, on="Pedido de Venda", how="outer", suffixes=("", "_ant"), indicator=True)
@@ -357,11 +397,11 @@ def comparar_bases(atual: pd.DataFrame, anterior: pd.DataFrame, regras: dict) ->
         mexeu |= ~((x == y) | (x.isna() & y.isna()))
     ambos = m["_merge"] == "both"
     atrasado = m.get("Situação prazo", pd.Series(pd.NA, index=m.index)).eq("Atrasado").fillna(False)
-    inicio_atual = atual["Cadastrada em"].min()
+    inicio_atual = atual[COL_REF].min()
 
     mud = np.select(
         [m["_merge"] == "left_only",
-         (m["_merge"] == "right_only") & (m["Cadastrada em_ant"] < inicio_atual),
+         (m["_merge"] == "right_only") & (m[COL_REF + "_ant"] < inicio_atual),
          m["_merge"] == "right_only",
          ambos & ((e_at == 0) | (e_an == 0)) & mexeu,
          ambos & ((e_at == 0) | (e_an == 0)),
@@ -416,12 +456,11 @@ def construir_dashboard(base: pd.DataFrame, qualidade: dict, data_ext: datetime,
                         transferencias: pd.DataFrame | None = None) -> dict:
     dims = ["Canal", "Centro", "Depósito"]
     abertos_status = regras["status_no_acompanhamento"]
-    col_data = regras.get("coluna_data_acompanhamento", "Cadastrada em")
     ref = pd.Timestamp(data_ext)
     dia_ref = ref.normalize()
 
     b = classificar_prazo(base, regras, ref)
-    b["_dia"] = _d(b[col_data])
+    b["_dia"] = _d(b[COL_REF])
 
     # 1) Acompanhamento Geral (cubo para a dinâmica) -------------------------
     ab = b[b["Status Cockpit"].isin(abertos_status)]
@@ -442,10 +481,10 @@ def construir_dashboard(base: pd.DataFrame, qualidade: dict, data_ext: datetime,
                     .reset_index())
 
     # 1d) Tempo histórico de cada etapa até o faturamento (base da previsão de estouro)
-    #     etapa 1 conta do cadastro, 2 da onda, 3 da separação, 4 da conferência.
+    #     etapa 1 conta da data de referência, 2 da onda, 3 da separação, 4 da conferência.
     fat_rec = b[b["Faturado em"].notna() & (b["Faturado em"] >= dia_ref - pd.Timedelta(days=int(regras.get("dias_sla", 14)) - 1))]
     partes = []
-    for etapa, col in (("1", "Cadastrada em"), ("2", "Onda Gerada em"), ("3", "Separado em"), ("4", "Conferido em")):
+    for etapa, col in (("1", COL_REF), ("2", "Onda Gerada em"), ("3", "Separado em"), ("4", "Conferido em")):
         x = fat_rec[fat_rec[col].notna()]
         h = (x["Faturado em"] - x[col]).dt.total_seconds() / 3600
         g = h[h >= 0].groupby(x.loc[h >= 0, "Canal"])
@@ -520,8 +559,8 @@ def construir_dashboard(base: pd.DataFrame, qualidade: dict, data_ext: datetime,
     # antes da janela (justamente os atrasados) não estão na base e inflariam o % no prazo.
     ini_sla = dia_ref - pd.Timedelta(days=int(regras.get("dias_sla", 14)) - 1)
     sla_cortado = False
-    if b["Cadastrada em"].notna().any():
-        cobertura = b["Cadastrada em"].min().normalize() + pd.Timedelta(days=int(regras.get("sla_dias_cobertura", 7)))
+    if b[COL_REF].notna().any():
+        cobertura = b[COL_REF].min().normalize() + pd.Timedelta(days=int(regras.get("sla_dias_cobertura", 7)))
         sla_cortado = cobertura > ini_sla
         ini_sla = max(ini_sla, cobertura)
     f = b[b["Situação prazo"].isin(["Faturado no prazo", "Faturado fora do prazo"]) & (b["Faturado em"] >= ini_sla)]
@@ -557,7 +596,7 @@ def construir_dashboard(base: pd.DataFrame, qualidade: dict, data_ext: datetime,
     if priv.get("publicar_lista_pedidos_abertos", True):
         cols = ["Canal", "Centro", "Depósito", "Pedido de Venda", "Nota Fiscal", "Status WMS",
                 "Status Cockpit", "Transportadora", "Onda", "Carga", "Qtde Uni", "Qtde SKU",
-                "Qtde Volume", "Cadastrada em", "Onda Gerada em", "Separado em",
+                "Qtde Volume", COL_REF, "Cadastrada em", "Emitido em", "Onda Gerada em", "Separado em",
                 "Conferido em", "Faturado em", "Prazo (h)", "Limite prazo", "Situação prazo"]
         if not priv.get("remover_destinatario_na_publicacao", True):
             cols.insert(6, "Destinatário")
@@ -566,7 +605,7 @@ def construir_dashboard(base: pd.DataFrame, qualidade: dict, data_ext: datetime,
             ab_det = ab_det.merge(mud[["Pedido de Venda", "Status anterior", "Mudança"]],
                                   on="Pedido de Venda", how="left")
             cols += ["Status anterior", "Mudança"]
-        pedidos = _registros(ab_det[cols].sort_values("Cadastrada em"))
+        pedidos = _registros(ab_det[cols].sort_values(COL_REF))
 
     # 7b) Transferências (O PROPRIO), com destinatário --------------------------
     transf_pub = None
@@ -608,8 +647,9 @@ def construir_dashboard(base: pd.DataFrame, qualidade: dict, data_ext: datetime,
             "sla_cortado_pela_janela": bool(sla_cortado),
             "processado_em": datetime.now(TZ_BR).strftime("%Y-%m-%dT%H:%M:%S"),
             "periodo_base": {
-                "inicio": _iso(b["Cadastrada em"].min()),
-                "fim": _iso(b["Cadastrada em"].max()),
+                "inicio": _iso(b[COL_REF].min()),
+                "fim": _iso(b[COL_REF].max()),
+                "inicio_por_canal": {str(k): _iso(v) for k, v in b.groupby("Canal")[COL_REF].min().items() if pd.notna(v)},
             },
         },
         "qualidade": qualidade,
@@ -617,7 +657,7 @@ def construir_dashboard(base: pd.DataFrame, qualidade: dict, data_ext: datetime,
                                          "status_no_acompanhamento", "transportadoras_excluidas",
                                          "faixas_aging_horas", "flag_atualizacao_horas",
                                          "dias_leadtime", "prazos_faturamento_horas", "prazo_risco_pct",
-                                         "dias_sla") if k in regras},
+                                         "dias_sla", "data_referencia_por_canal", "data_referencia_padrao") if k in regras},
         "kpis": kpis,
         "acompanhamento": _registros(acomp),
         "status": _registros(status),
@@ -919,13 +959,7 @@ SAP_PADRAO = {
 }
 COLS_ZSD = ["Remessa", "Criada em", "Tipo doc.vendas", "Transportadora", "Incoterm", "Escritório de vendas", "Região",
             "Centro SAP", "Depósito SAP", "Canal cód.", "Canal", "Lista", "Bloqueio", "Itens", "Qtd"]
-COLS_VL = ["Remessa", "Centro SAP", "Depósito SAP", "Canal cód.", "Canal", "Status SM", "Data SM", "Data efetiva SM",
-           "Criada em", "Incoterm", "Itens", "Qtd"]
-# nomes possíveis (normalizados) das colunas que o layout atual da VL06O ainda não traz
-_VL_CRIACAO = ("DATA DE CRIACAO", "CRIADO EM", "DATA CRIACAO", "DATA DE CRIACAO DA REMESSA")
-_VL_SM_EFETIVA = ("DATA EFETIVA SM", "DATA EFETIVA DA SM", "SAIDA MERC", "SAIDA MERCADORIAS", "SAIDA MERCADS",
-                  "DATA SAIDA MERCADORIAS", "DT EFETIVA SM", "DATA SM EFETIVA", "DATA REAL SM")
-_VL_INCOTERM = ("INCOTERMS", "INCOTERM")
+COLS_VL = ["Remessa", "Centro SAP", "Depósito SAP", "Canal cód.", "Canal", "Status SM", "Data SM", "Itens", "Qtd"]
 
 
 def _cfg_sap(regras: dict) -> dict:
@@ -1073,20 +1107,13 @@ def tratar_zsd042(df_bruto: pd.DataFrame, regras: dict, nome_arquivo: str = ""):
 
 def tratar_vl06o(df_bruto: pd.DataFrame, regras: dict, nome_arquivo: str = ""):
     """VL06O (1 linha por item) -> (1 linha por Remessa, qualidade, data_extracao).
-    Status SM: 'A' se algum item ainda está aberto (não faturado), 'C' se todos concluídos.
-    Usa Data de criação, Data efetiva da SM e Incoterms SE a exportação trouxer essas colunas
-    (qualidade.colunas diz quais); o layout atual não traz."""
+    Status SM (coluna 'St.mov.mercadorias'): 'A' se algum item ainda está aberto (não faturado), 'C' se todos
+    concluídos. 'Data SM' é a data da saída de mercadorias: realizada quando o status é C, planejada quando A.
+    Data de criação e Incoterm não vêm da VL06O (o Incoterm vem da ZSD042, pela Remessa)."""
     cfg = _cfg_sap(regras)
     df = df_bruto.copy()
     c = lambda *n: _achar_col(df, n)
-    col_cria = next((x for x in df.columns if normalizar_texto(x) in _VL_CRIACAO), None)
-    col_efet = next((x for x in df.columns if normalizar_texto(x) in _VL_SM_EFETIVA), None)
-    col_inc = next((x for x in df.columns if normalizar_texto(x) in _VL_INCOTERM), None)
-    col_hora = next((x for x in df.columns if normalizar_texto(x) in ("HORA DA CRIACAO", "HORA CRIACAO")), None)
     rem = _txt(df, c("Remessa")).map(lambda v: _cod(re.sub(r"\.0+$", "", v)) if isinstance(v, str) and v else None)
-    cria = _data_sap(df[col_cria]) if col_cria else pd.Series(pd.NaT, index=df.index)
-    if col_cria and col_hora:
-        cria = cria + _hora_sap(df[col_hora])
     sm = _txt(df, c("St.mov.mercadorias")).map(lambda v: v.upper() if isinstance(v, str) and v else None)
     cod = _txt(df, c("Canal distribuição")).map(_cod)
     qtd = parse_decimal_br(df[c("Qtd.remessa")]) if c("Qtd.remessa") else pd.Series(np.nan, index=df.index)
@@ -1095,23 +1122,20 @@ def tratar_vl06o(df_bruto: pd.DataFrame, regras: dict, nome_arquivo: str = ""):
         "Depósito SAP": _txt(df, c("Depósito")).map(lambda v: v.upper() if isinstance(v, str) and v else None), "Canal cód.": cod,
         "_a": sm.eq("A"), "_c": sm.eq("C"),
         "Data SM": _data_sap(df[c("Data SM")]) if c("Data SM") else pd.Series(pd.NaT, index=df.index),
-        "Data efetiva SM": _data_sap(df[col_efet]) if col_efet else pd.Series(pd.NaT, index=df.index),
-        "Criada em": cria, "Incoterm": _txt(df, col_inc).map(lambda v: v.upper() if isinstance(v, str) and v else None), "Qtd": qtd,
+        "Qtd": qtd,
     })
-    q = {"linhas_lidas": int(len(df)), "sem_remessa": int(it["Remessa"].isna().sum()),
-         "colunas": {"data_criacao": bool(col_cria), "data_efetiva_sm": bool(col_efet), "incoterm": bool(col_inc)}}
+    q = {"linhas_lidas": int(len(df)), "sem_remessa": int(it["Remessa"].isna().sum())}
     it = it[it["Remessa"].notna()]
     g = it.groupby("Remessa", sort=False)
     out = g.agg({"Centro SAP": "first", "Depósito SAP": "first", "Canal cód.": "first", "_a": "max", "_c": "max",
-                 "Data SM": "min", "Data efetiva SM": "max", "Criada em": "min", "Incoterm": "first", "Qtd": "sum"})
+                 "Data SM": "min", "Qtd": "sum"})
     out["Itens"] = g.size()
     out = out.reset_index()
     out["Status SM"] = np.select([out["_a"].astype(bool), out["_c"].astype(bool)], ["A", "C"], "")
     out["Canal"] = _canal_sap(out["Canal cód."], cfg)
     out["Canal"] = out["Canal"].where(out["Canal"].notna(), out["Canal cód."].map(lambda x: f"Canal {x}" if isinstance(x, str) and x else "(sem canal)"))
     out["Qtd"] = out["Qtd"].round(3)
-    for k in ("Data SM", "Data efetiva SM", "Criada em"):
-        out[k] = _iso_s(pd.to_datetime(out[k]))
+    out["Data SM"] = _iso_s(pd.to_datetime(out["Data SM"]))
     out = out[COLS_VL].reset_index(drop=True)
     d = pd.to_datetime(out["Data SM"], errors="coerce")
     q.update({"remessas": int(len(out)), "sm_concluida": int((out["Status SM"] == "C").sum()),
@@ -1134,7 +1158,7 @@ def ler_tratada_sap(conteudo: bytes) -> pd.DataFrame:
 
 def wms_para_sap(dash: dict | None, tratada: pd.DataFrame | None = None) -> dict | None:
     """O que o cruzamento com o SAP precisa do WMS: todos os pedidos da base tratada, as transferências
-    (O PROPRIO) e o início do período coberto (menor 'Cadastrada em')."""
+    (O PROPRIO) e o início do período coberto (menor 'Data referência', no total e por canal)."""
     if not dash:
         return None
     ped = None
@@ -1142,6 +1166,7 @@ def wms_para_sap(dash: dict | None, tratada: pd.DataFrame | None = None) -> dict
         ped = tratada[[c for c in ("Pedido de Venda", "Canal", "Centro", "Depósito", "Status Cockpit") if c in tratada.columns]].copy()
     return {"pedidos": ped, "transferencias": _df_registros(dash.get("transferencias")),
             "inicio": ((dash.get("meta") or {}).get("periodo_base") or {}).get("inicio"),
+            "inicio_por_canal": ((dash.get("meta") or {}).get("periodo_base") or {}).get("inicio_por_canal") or {},
             "data_extracao": (dash.get("meta") or {}).get("data_extracao"),
             "arquivo": (dash.get("meta") or {}).get("arquivo")}
 
@@ -1163,7 +1188,7 @@ def montar_sap(zsd: dict | None, vl: dict | None, wms: dict | None, regras: dict
 
     zsd / vl = {"df": tratada, "meta": {"arquivo", "data_extracao", "qualidade"}}; wms = wms_para_sap().
     - ZSD042 'Liberadas' que não estão no WMS: 'Pendente de integração no WMS' (se a remessa foi criada
-      antes do início do período da base WMS, 'Fora do período da base WMS'); 'Bloqueadas': 'Bloqueada no SAP'.
+      antes do início do período da base WMS, na data de referência do canal, 'Fora do período da base WMS'); 'Bloqueadas': 'Bloqueada no SAP'.
     - Transferências (O PROPRIO) cruzadas com a VL06O: status da SM, data, incoterm (FOB), centro/depósito SAP."""
     cfg = _cfg_sap(regras)
     st, smr = cfg["status"], cfg["status_sm"]
@@ -1196,6 +1221,11 @@ def montar_sap(zsd: dict | None, vl: dict | None, wms: dict | None, regras: dict
         no_wms = z["Remessa"].isin(idx.index) if cruza else pd.Series(False, index=z.index)
         bloq = z["Lista"].eq("Bloqueada")
         antiga = (z["_t"] < ext_wms) if ext_wms is not None else pd.Series(False, index=z.index)
+        # cada canal tem o seu início (data de referência por canal): vale o do canal da remessa, se houver
+        for canal, ini in ((wms or {}).get("inicio_por_canal") or {}).items():
+            if cruza and ini:
+                ini_c = pd.Timestamp(ini).normalize() - pd.Timedelta(hours=float(cfg["margem_cobertura_horas"]))
+                antiga = antiga.where(z["Canal"] != canal, z["_t"] < ini_c)
         z["Status SAP"] = np.select(
             [bloq, pd.Series(not cruza, index=z.index), no_wms, antiga],
             [st["bloqueada"], st["sem_base_wms"], st["no_wms"], st["fora_periodo"]], st["pendente"])
@@ -1224,7 +1254,6 @@ def montar_sap(zsd: dict | None, vl: dict | None, wms: dict | None, regras: dict
         t = tf.reindex(columns=["Pedido de Venda", "Tipo", "Centro", "Depósito", "Status Cockpit", "Status WMS",
                                 "Transportadora", "Carga"]).copy()
         t.insert(0, "Chave", _chave_doc(t["Pedido de Venda"]))
-        vq = (vl["meta"].get("qualidade") or {}).get("colunas", {}) if vl else {}
         v = vl["df"].drop_duplicates("Remessa", keep="last").set_index("Remessa") if vl else None
         k = t["Chave"]
         sm = k.map(v["Status SM"]) if v is not None else pd.Series(None, index=t.index, dtype=object)
@@ -1232,27 +1261,19 @@ def montar_sap(zsd: dict | None, vl: dict | None, wms: dict | None, regras: dict
                             [smr["C"], smr["A"], "Sem status"], smr["sem"])
         dia = lambda s: s.map(lambda x: x[:10] if isinstance(x, str) else None)   # datas da SM sem horário
         t["Data SM"] = dia(k.map(v["Data SM"])) if v is not None else None
-        t["Saída Mercads."] = dia(k.map(v["Data efetiva SM"])) if v is not None else None
+        # Saída de mercadorias: a Data SM vale como data efetiva quando o status é C (concluído); em A é só a planejada
+        t["Saída Mercads."] = t["Data SM"].where(t["SM"] == smr["C"], None) if v is not None else None
         t["Centro VL06O"] = k.map(v["Centro SAP"]) if v is not None else None
         t["Depósito VL06O"] = k.map(v["Depósito SAP"]) if v is not None else None
         zi = z.drop_duplicates("Remessa", keep="last").set_index("Remessa") if z is not None else None
-        inc_v = k.map(v["Incoterm"]) if v is not None and vq.get("incoterm") else pd.Series(None, index=t.index, dtype=object)
-        inc_z = k.map(zi["Incoterm"]) if zi is not None else pd.Series(None, index=t.index, dtype=object)
-        t["Incoterm"] = inc_v.where(inc_v.notna(), inc_z)
-        t["Fonte incoterm"] = pd.Series(np.select([inc_v.notna(), inc_z.notna()], ["VL06O", "ZSD042"], ""), index=t.index).replace("", None)
-        cr_v = k.map(v["Criada em"]) if v is not None and vq.get("data_criacao") else pd.Series(None, index=t.index, dtype=object)
-        cr_z = k.map(zi["Criada em"]) if zi is not None else pd.Series(None, index=t.index, dtype=object)
-        t["Criada em"] = cr_v.where(cr_v.notna(), cr_z)
-        t["Fonte criação"] = pd.Series(np.select([cr_v.notna(), cr_z.notna()], ["VL06O", "ZSD042"], ""), index=t.index).replace("", None)
+        t["Incoterm"] = k.map(zi["Incoterm"]) if zi is not None else pd.Series(None, index=t.index, dtype=object)   # FOB: só na ZSD042
         fob = t["Incoterm"].map(lambda x: normalizar_texto(x) == normalizar_texto(cfg["incoterm_fob"]) if x else False)
         t["FOB"] = fob
         tf_out = _registros(t)
         tf_res = {
             "total": int(len(t)), "concluidas": int((t["SM"] == smr["C"]).sum()),
             "abertas": int((t["SM"] == smr["A"]).sum()), "sem_vl06o": int((t["SM"] == smr["sem"]).sum()),
-            "fob": int(fob.sum()), "fob_vl06o": int((fob & (t["Fonte incoterm"] == "VL06O")).sum()),
-            "fob_zsd042": int((fob & (t["Fonte incoterm"] == "ZSD042")).sum()),
-            "com_incoterm": int(t["Incoterm"].notna().sum()),
+            "fob": int(fob.sum()), "com_incoterm": int(t["Incoterm"].notna().sum()),
         }
 
     bases = {}  # as bases tratadas seguem no sap.json para refazer o cruzamento no navegador (VL06O: só o necessário)
@@ -1260,10 +1281,7 @@ def montar_sap(zsd: dict | None, vl: dict | None, wms: dict | None, regras: dict
         if b:
             d = b["df"]
             if nome == "vl06o":
-                col = (b["meta"].get("qualidade") or {}).get("colunas", {})
-                manter = ["Remessa", "Centro SAP", "Depósito SAP", "Status SM", "Data SM"] + [
-                    c for c, k in (("Data efetiva SM", "data_efetiva_sm"), ("Criada em", "data_criacao"), ("Incoterm", "incoterm"))
-                    if col.get(k)]
+                manter = ["Remessa", "Centro SAP", "Depósito SAP", "Status SM", "Data SM"]
                 d = d.reindex(columns=manter).copy()
                 d["Data SM"] = d["Data SM"].astype(object).map(lambda v: v[:10] if isinstance(v, str) else v)
             d = d.astype(object).where(d.notna(), None)
@@ -1274,7 +1292,7 @@ def montar_sap(zsd: dict | None, vl: dict | None, wms: dict | None, regras: dict
             "processado_em": datetime.now(TZ_BR).strftime("%Y-%m-%dT%H:%M:%S"),
             "zsd042": ({k: zsd["meta"].get(k) for k in ("arquivo", "data_extracao")} | {"remessas": int(len(zsd["df"]))}) if zsd else None,
             "vl06o": ({k: vl["meta"].get(k) for k in ("arquivo", "data_extracao")}
-                      | {"remessas": int(len(vl["df"])), "colunas": (vl["meta"].get("qualidade") or {}).get("colunas", {}),
+                      | {"remessas": int(len(vl["df"])),
                          "data_sm_min": (vl["meta"].get("qualidade") or {}).get("data_sm_min"),
                          "data_sm_max": (vl["meta"].get("qualidade") or {}).get("data_sm_max")}) if vl else None,
             "principal": {"data_extracao": wms.get("data_extracao"), "arquivo": wms.get("arquivo"),
