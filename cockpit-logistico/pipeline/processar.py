@@ -561,13 +561,13 @@ def build_site(destino: Path, dados: Path):
     v = versao_site()
     sw = destino / "sw.js"
     if sw.exists():
-        sw.write_text(sw.read_text("utf-8").replace("__VERSAO__", v), "utf-8")
+        sw.write_bytes(sw.read_text("utf-8").replace("__VERSAO__", v).encode("utf-8"))
     idx = destino / "index.html"
     if idx.exists():
         html = idx.read_text("utf-8")
         for asset in ("assets/app.css", "assets/app.js", "assets/equipe.js"):
             html = html.replace(f'"{asset}"', f'"{asset}?v={v}"')
-        idx.write_text(html, "utf-8")
+        idx.write_bytes(html.encode("utf-8"))   # LF sempre: o hash da CSP do script inline depende dos bytes
     try:
         import icones
         icones.gerar(destino / "icons")
