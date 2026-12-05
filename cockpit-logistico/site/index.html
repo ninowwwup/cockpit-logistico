@@ -55,7 +55,7 @@
         <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v9m0 0-3.5-3.5M10 12l3.5-3.5M4 14v2.5h12V14"/></svg>
         <span>Instalar app</span>
       </button>
-      <label class="btn btn-claro so-desktop" title="Importar uma exportação do Senior WMS (Acompanhamento Geral ou cubagem) ou do SAP (ZSD042 ou VL06O). O tipo é reconhecido sozinho. (.csv, .xlsx ou .gz)">
+      <label class="btn btn-claro so-desktop" title="Importar uma exportação do Senior WMS (Acompanhamento Geral ou cubagem) ou do SAP (ZSD042 ou VL06O, .csv do robô ou .xlsx original). O tipo é reconhecido sozinho. Se o robô não funcionar, exporte manualmente no SAP e use Importar base. (.csv, .xlsx ou .gz)">
         <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 13V4m0 0L6.5 7.5M10 4l3.5 3.5M4 14v2.5h12V14"/></svg>
         <span>Importar base</span>
         <input type="file" id="arquivo" accept=".csv,.txt,.gz,.xlsx" hidden>
@@ -80,6 +80,13 @@
     <div class="faixa-acoes">
       <button class="btn btn-primario" id="btn-publicar">Publicar para o time</button>
       <button class="btn" id="btn-voltar">Voltar à versão publicada</button>
+    </div>
+  </div>
+  <div class="faixa faixa-publicado so-desktop" id="faixa-publicado" data-nivel="ok" role="status" aria-live="polite" hidden>
+    <span id="faixa-publicado-texto"></span>
+    <div class="faixa-acoes">
+      <button class="btn" id="faixa-publicado-acao" hidden></button>
+      <button class="btn btn-icone" id="faixa-publicado-fechar" aria-label="Fechar aviso">✕</button>
     </div>
   </div>
   <div class="faixa faixa-offline" id="faixa-offline" hidden>
@@ -345,10 +352,28 @@
       <h2>Publicar para o time</h2>
       <p id="pub-resumo"></p>
       <p>A base crua (sem nomes de clientes) é enviada ao repositório no GitHub. Lá o mesmo tratamento roda de novo e o painel é atualizado para todos em 1–2 minutos.</p>
-      <label>Repositório <input id="pub-repo" placeholder="usuario/cockpit-logistico" required></label>
-      <label>Token do GitHub <input id="pub-token" type="password" placeholder="github_pat_…" autocomplete="off" required></label>
-      <label class="check"><input type="checkbox" id="pub-lembrar"> Lembrar o token neste navegador</label>
-      <p class="nota">Use um <i>fine-grained token</i> com acesso apenas a este repositório e permissão <b>Contents: Read and write</b>. Ele fica só no seu navegador.</p>
+      <div id="pub-config" hidden>
+        <p class="pub-ok">Este notebook está configurado para publicar para o time ✓ <small id="pub-repo-txt"></small></p>
+        <div class="faixa-acoes">
+          <button type="button" class="btn" id="pub-gerar-link">Gerar link da equipe</button>
+          <button type="button" class="btn" id="pub-remover">Remover configuração deste notebook</button>
+        </div>
+        <div id="pub-link-wrap" hidden>
+          <input id="pub-link" readonly aria-label="Link da equipe">
+          <p class="nota" id="pub-link-msg"></p>
+          <p class="aviso-link">Envie só no grupo interno do time. Quem tiver este link consegue publicar no cockpit.</p>
+        </div>
+      </div>
+      <div id="pub-sem-config">
+        <p><b>Abra o link da equipe uma vez neste notebook</b> (peça no grupo do time). Depois disso, publicar é só clicar em <i>Enviar base</i>.</p>
+        <details id="pub-manual">
+          <summary>colar token manualmente</summary>
+          <label>Repositório <input id="pub-repo" placeholder="usuario/cockpit-logistico"></label>
+          <label>Token do GitHub <input id="pub-token" type="password" placeholder="github_pat_…" autocomplete="off"></label>
+          <label class="check"><input type="checkbox" id="pub-lembrar" checked> Lembrar o token neste navegador</label>
+          <p class="nota">Use um <i>fine-grained token</i> com acesso apenas a este repositório e permissão <b>Contents: Read and write</b>. Ele fica só no seu navegador.</p>
+        </details>
+      </div>
       <p class="erro" id="pub-erro" hidden></p>
       <div class="dlg-acoes">
         <button value="cancelar" class="btn" formnovalidate>Cancelar</button>
@@ -360,7 +385,7 @@
   <dialog id="dlg-sap" aria-labelledby="sap-dlg-titulo">
     <form method="dialog" id="form-sap">
       <h2 id="sap-dlg-titulo">Extração SAP</h2>
-      <p class="nota">O robô do SAP, no computador da logística, extrai a ZSD042 e a VL06O e envia as bases ao painel. Escolha o período e peça a extração; o andamento aparece aqui.</p>
+      <p class="nota">O robô do SAP, no computador da logística, extrai a ZSD042 e a VL06O e envia as bases ao painel. Escolha o período e peça a extração; o andamento aparece aqui. <b>Se o robô não funcionar, exporte manualmente no SAP e use Importar base</b> (.csv do robô ou .xlsx original).</p>
       <div class="sap-ext">
         <label class="check"><input type="checkbox" id="sapx-zsd-on" checked> <b>ZSD042</b> <small>data de criação</small></label>
         <div class="sap-datas"><label>De <input type="date" id="sapx-zsd-de"></label><label>Até <input type="date" id="sapx-zsd-ate"></label></div>
@@ -383,6 +408,7 @@
   <div class="tooltip" id="tooltip" role="tooltip" hidden></div>
   <div class="toast" id="toast" hidden></div>
 </div>
+<script src="assets/equipe.js"></script>
 <script src="assets/app.js"></script>
 </body>
 </html>
