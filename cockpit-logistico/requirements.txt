@@ -1,3 +1,7 @@
-pandas>=2.2
-numpy>=1.26
-openpyxl>=3.1
+# Versões compatíveis com o Pyodide v0.27.2 usado no navegador (site/assets/worker.js): o MESMO pipeline/cockpit.py
+# roda no CI (aqui) e no painel (pandas 2.2.3 + numpy 2.0.2 empacotados no Pyodide). Ao trocar a versão do Pyodide
+# no worker.js, confira o pandas/numpy dele em https://cdn.jsdelivr.net/pyodide/<versão>/full/pyodide-lock.json
+# e atualize estas linhas (os testes rodam com elas no CI).
+pandas==2.2.3
+numpy==2.0.2
+openpyxl>=3.1,<3.2

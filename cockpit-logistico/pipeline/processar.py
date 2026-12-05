@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import gzip
+import hashlib
 import json
 import os
 import re
@@ -53,6 +54,117 @@ def salvar_json(obj, caminho: Path):
     txt = json.dumps(obj, ensure_ascii=False, separators=(",", ":"), default=_json_default)
     txt = re.sub(r"(?<=[,\[:])-?(?:NaN|Infinity)(?=[,\]}])", "null", txt)
     caminho.write_text(txt, encoding="utf-8")
+
+
+def assinatura_pipeline() -> str:
+    """Impressão digital do que decide o resultado do tratamento: pipeline/*.py + config/regras.json (quebras de
+    linha normalizadas: o mesmo hash no Windows e no Linux). Gravada em meta.hash_pipeline do painel publicado;
+    mudou => as bases do histórico precisam ser reprocessadas."""
+    h = hashlib.sha256()
+    arqs = sorted((RAIZ / "pipeline").glob("*.py")) + [RAIZ / "config" / "regras.json"]
+    for f in arqs:
+        h.update(f.name.encode() + b"\0" + f.read_bytes().replace(b"\r\n", b"\n") + b"\0")
+    return h.hexdigest()[:16]
+
+
+def precisa_reprocessar(dados: Path, regras: dict) -> bool:
+    """Compara versao_regras + hash do pipeline/regras com o que o painel publicado registrou (e não com o git)."""
+    arq = dados / "publicado" / "dashboard.json"
+    if not arq.exists():
+        return any((dados / "historico").glob("*/*/bruta.*.gz"))
+    try:
+        meta = json.loads(arq.read_text("utf-8"))["meta"]
+    except Exception:
+        return True
+    return meta.get("versao_regras") != regras.get("versao_regras") or meta.get("hash_pipeline") != assinatura_pipeline()
+
+
+# ----------------------------------------------------------------------------- arquivos rejeitados e avisos
+# Um arquivo ruim não pode travar o pipeline: ele é apagado da entrada (a crua traz dados pessoais e NÃO pode ir
+# para o git) e só o nome + o motivo ficam em data/rejeitados/log.json; o painel mostra o aviso.
+PASTA_REJEITADOS = "rejeitados"
+AVISO_REJEITADO_HORAS = 24
+
+
+def _motivo(e: BaseException) -> str:
+    txt = [l for l in str(e).splitlines() if l.strip()]
+    return (txt[-1] if txt else type(e).__name__).strip()[:300]
+
+
+def registrar_rejeicao(dados: Path, nome: str, erro: BaseException):
+    log = dados / PASTA_REJEITADOS / "log.json"
+    try:
+        itens = json.loads(log.read_text("utf-8")) if log.exists() else []
+    except Exception:
+        itens = []
+    itens.append({"arquivo": re.sub(r"[^\w.\-]", "_", nome)[:120], "motivo": _motivo(erro),
+                  "em": datetime.now(cockpit.TZ_BR).strftime("%Y-%m-%dT%H:%M:%S")})
+    salvar_json(itens[-50:], log)
+
+
+def aplicar_avisos(dados: Path):
+    """Grava no dashboard publicado (meta) o que o painel deve avisar: arquivos rejeitados nas últimas 24 h e
+    base parcial recebida depois da publicada. Idempotente."""
+    arq = dados / "publicado" / "dashboard.json"
+    if not arq.exists():
+        return
+    try:
+        dash = json.loads(arq.read_text("utf-8"))
+    except Exception:
+        return
+    meta = dash["meta"]
+    agora = datetime.now(cockpit.TZ_BR).replace(tzinfo=None)
+    rej = []
+    log = dados / PASTA_REJEITADOS / "log.json"
+    if log.exists():
+        try:
+            rej = [r for r in json.loads(log.read_text("utf-8"))
+                   if (agora - datetime.fromisoformat(r["em"])).total_seconds() < AVISO_REJEITADO_HORAS * 3600]
+        except Exception:
+            rej = []
+    parcial = None
+    idx = dados / "publicado" / "historico.json"
+    if idx.exists():
+        try:
+            ult = max(json.loads(idx.read_text("utf-8")), key=lambda x: x["data_extracao"])
+            if ult.get("parcial") and ult["data_extracao"] > meta["data_extracao"]:
+                parcial = ult["parcial"]
+        except Exception:
+            parcial = None
+    novo = (rej or None, parcial)
+    if (meta.get("rejeitados"), meta.get("base_parcial")) == novo:
+        return
+    meta.pop("rejeitados", None); meta.pop("base_parcial", None)
+    if rej:
+        meta["rejeitados"] = rej
+    if parcial:
+        meta["base_parcial"] = parcial
+    salvar_json(dash, arq)
+
+
+def avaliar_base_parcial(dash: dict, atual: dict | None, regras: dict) -> dict | None:
+    """Base principal PARCIAL (exportação interrompida/filtrada): bem menos linhas que a publicada, ou janela de
+    datas começando muito depois. Devolve {recebida_em, linhas, linhas_anterior, motivo, ...} ou None."""
+    cfg = regras.get("sanidade_base") or {}
+    if not cfg.get("ativa", True) or not atual:
+        return None
+    try:
+        n, n0 = int(dash["qualidade"]["linhas_lidas"]), int(atual["qualidade"]["linhas_lidas"])
+        ini = (dash["meta"].get("periodo_base") or {}).get("inicio")
+        ini0 = (atual["meta"].get("periodo_base") or {}).get("inicio")
+    except Exception:
+        return None
+    motivo = None
+    if n0 >= int(cfg.get("minimo_linhas_para_avaliar", 100)) and n < float(cfg.get("minimo_pct_linhas_anterior", 0.5)) * n0:
+        motivo = f"{n} linhas contra {n0} da base anterior"
+    elif ini and ini0 and (datetime.fromisoformat(ini) - datetime.fromisoformat(ini0)).total_seconds() / 3600 > float(
+            cfg.get("max_atraso_inicio_horas", 48)):
+        motivo = "a janela de datas começa bem depois da base anterior"
+    if not motivo:
+        return None
+    return {"recebida_em": datetime.now(cockpit.TZ_BR).strftime("%Y-%m-%dT%H:%M:%S"), "linhas": n,
+            "linhas_anterior": n0, "motivo": motivo, "arquivo": dash["meta"].get("arquivo"),
+            "data_extracao": dash["meta"]["data_extracao"]}
 
 
 def resumo_snapshot(dash: dict) -> dict:
@@ -109,7 +221,7 @@ def base_anterior(dados: Path, ext) -> tuple:
     return df, datetime.fromisoformat(melhor[0])
 
 
-def processar_arquivo(caminho: Path, regras: dict, dados: Path) -> dict:
+def processar_arquivo(caminho: Path, regras: dict, dados: Path, aceitar_parcial: bool = False) -> dict:
     """Processa uma exportação do WMS. A cubagem (Acompanhamento Saída por Nota Fiscal) é reconhecida pela
     coluna 'Cubagem (m³)' e as bases do SAP (ZSD042, VL06O) pelas suas colunas, não pelo nome do arquivo;
     qualquer outra vai para o fluxo do Acompanhamento Geral."""
@@ -122,20 +234,15 @@ def processar_arquivo(caminho: Path, regras: dict, dados: Path) -> dict:
         return processar_sap_arquivo(caminho, regras, dados)
     anterior, ext_ant = base_anterior(dados, cockpit.extrair_data_exportacao(nome))
     base, dash = cockpit.processar(conteudo, nome, regras, anterior=anterior, ext_anterior=ext_ant)
+    dash["meta"]["hash_pipeline"] = assinatura_pipeline()
+    # base crua para o repositório público: MESMA função e argumentos do navegador (cockpit.anonimizar)
+    bruta, nome_b = cockpit.anonimizar(conteudo, nome, regras, "base")
 
     ext = dash["meta"]["data_extracao"]  # 2026-11-29T18:59:14
     pasta = dados / "historico" / ext[:10] / f"{ext[11:13]}{ext[14:16]}__{Path(nome).stem.replace('.csv', '')}"
     pasta.mkdir(parents=True, exist_ok=True)
 
-    # 1) Base crua (comprimida). Em repositório público a coluna Destinatário é esvaziada;
-    #    todas as demais colunas e valores ficam exatamente como vieram do WMS.
-    bruta, nome_b = conteudo, nome
-    if regras.get("privacidade", {}).get("anonimizar_destinatario_na_bruta", False):
-        bruta, nome_b = cockpit.anonimizar_bruta(
-            conteudo, nome, manter_transportadoras=set(regras.get("transportadoras_excluidas", [])),
-            manter_destinatarios=set(regras.get("destinatarios_internos", [])))
-    elif bruta[:2] == b"\x1f\x8b":
-        bruta = gzip.decompress(bruta)
+    # 1) Base crua (comprimida), só com a lista branca de colunas; o nome do cliente vira "(CLIENTE)".
     nome_bruta = "bruta" + "".join(Path(nome_b.replace(".gz", "")).suffixes or [".csv"]) + ".gz"
     # mtime=0: mesmo conteúdo -> mesmos bytes (reprocessar não reescreve o histórico no git à toa)
     with open(pasta / nome_bruta, "wb") as raw, gzip.GzipFile(fileobj=raw, mode="wb", mtime=0) as f:
@@ -149,17 +256,20 @@ def processar_arquivo(caminho: Path, regras: dict, dados: Path) -> dict:
     # 3) Dashboard
     salvar_json(dash, pasta / "dashboard.json")
 
-    # 4) Publicado (apenas se for a extração mais recente)
+    # 4) Publicado (apenas se for a extração mais recente e não for uma base parcial)
     pub = dados / "publicado"
     pub.mkdir(parents=True, exist_ok=True)
     atual = pub / "dashboard.json"
-    mais_recente = True
+    mais_recente, dash_atual = True, None
     if atual.exists():
         try:
-            mais_recente = ext >= json.loads(atual.read_text("utf-8"))["meta"]["data_extracao"]
+            dash_atual = json.loads(atual.read_text("utf-8"))
+            mais_recente = ext >= dash_atual["meta"]["data_extracao"]
         except Exception:
-            pass
-    if mais_recente:
+            dash_atual = None
+    parcial = avaliar_base_parcial(dash, dash_atual, regras) if mais_recente and not aceitar_parcial else None
+    publicada = mais_recente and not parcial
+    if publicada:
         shutil.copy(pasta / "dashboard.json", atual)
         shutil.copy(pasta / "tratada.csv.gz", pub / "base_tratada.csv.gz")
 
@@ -167,6 +277,8 @@ def processar_arquivo(caminho: Path, regras: dict, dados: Path) -> dict:
     idx_path = pub / "historico.json"
     idx = json.loads(idx_path.read_text("utf-8")) if idx_path.exists() else []
     snap = resumo_snapshot(dash)
+    if parcial:
+        snap["parcial"] = parcial
     try:
         snap["pasta"] = pasta.resolve().relative_to(RAIZ).as_posix()
     except ValueError:
@@ -177,7 +289,7 @@ def processar_arquivo(caminho: Path, regras: dict, dados: Path) -> dict:
 
     q = dash["qualidade"]
     print(f"✔ {nome}: {q['linhas_lidas']} linhas lidas → {q['linhas_tratadas']} tratadas "
-          f"(extração {ext}{', publicada' if mais_recente else ', histórico apenas'})")
+          f"(extração {ext}{', publicada' if publicada else ', BASE PARCIAL: histórico apenas, mantida a anterior' if parcial else ', histórico apenas'})")
     return dash
 
 
@@ -197,18 +309,12 @@ def processar_cubagem_arquivo(caminho: Path, regras: dict, dados: Path) -> dict:
     nome = caminho.name
     bruto = cockpit.ler_cubagem(conteudo, nome)
     cub, q, data_ext = cockpit.tratar_cubagem(bruto, regras, nome)
+    bruta, nome_b = cockpit.anonimizar(conteudo, nome, regras, "cubagem")
     ext = data_ext.strftime("%Y-%m-%dT%H:%M:%S")
     pasta = dados / PASTA_CUBAGEM / ext[:10] / f"{ext[11:13]}{ext[14:16]}__{Path(nome).stem.replace('.csv', '')}"
     pasta.mkdir(parents=True, exist_ok=True)
 
-    # base crua: repositório público, então nome/CPF/CNPJ do destinatário, entrega e motorista saem
-    priv = regras.get("privacidade", {})
-    bruta, nome_b = conteudo, nome
-    if priv.get("anonimizar_cubagem_na_bruta", True):
-        bruta, nome_b = cockpit.anonimizar_cubagem(
-            conteudo, nome, regras.get("cubagem", {}).get("colunas_a_esvaziar", ["Destinatário"]))
-    elif bruta[:2] == b"\x1f\x8b":
-        bruta = gzip.decompress(bruta)
+    # base crua: repositório público, só a lista branca de colunas (regras.json › colunas_publicaveis)
     nome_bruta = "bruta" + "".join(Path(nome_b.replace(".gz", "")).suffixes or [".csv"]) + ".gz"
     for antiga in pasta.glob("bruta.*.gz"):
         antiga.unlink()
@@ -266,17 +372,31 @@ def recalcular_cubagem(dados: Path, regras: dict):
     return cubagem
 
 
-def reprocessar_cubagem(dados: Path, regras: dict) -> int:
-    """Reaplica as regras atuais em todas as cubagens cruas do histórico."""
+def _reprocessar_lote(brutas, processa, dados: Path, regras: dict, erros: list | None):
+    """Reaplica as regras em cada base crua; um erro numa base não derruba as outras (vai para `erros` e o log)."""
     import tempfile
-    brutas = sorted((dados / PASTA_CUBAGEM).glob("*/*/bruta.*.gz"))
-    (dados / "publicado" / "historico_cubagem.json").unlink(missing_ok=True)
+    n = 0
     with tempfile.TemporaryDirectory() as tmp:
         for b in brutas:
             nome = b.parent.name.split("__", 1)[-1] + "".join(Path(b.name).suffixes[:-1])
-            orig = Path(tmp) / nome
-            orig.write_bytes(gzip.decompress(b.read_bytes()))
-            processar_cubagem_arquivo(orig, regras, dados)
+            try:
+                orig = Path(tmp) / nome
+                orig.write_bytes(gzip.decompress(b.read_bytes()))
+                processa(orig, regras, dados)
+                n += 1
+            except Exception as e:  # noqa: BLE001
+                print(f"✖ reprocessar {b.parent.name}: {_motivo(e)}", file=sys.stderr)
+                registrar_rejeicao(dados, f"reprocessar_{b.parent.name}", e)
+                if erros is not None:
+                    erros.append((b.parent.name, e))
+    return n
+
+
+def reprocessar_cubagem(dados: Path, regras: dict, erros: list | None = None) -> int:
+    """Reaplica as regras atuais em todas as cubagens cruas do histórico."""
+    brutas = sorted((dados / PASTA_CUBAGEM).glob("*/*/bruta.*.gz"))
+    (dados / "publicado" / "historico_cubagem.json").unlink(missing_ok=True)
+    _reprocessar_lote(brutas, processar_cubagem_arquivo, dados, regras, erros)
     return len(brutas)
 
 
@@ -297,16 +417,12 @@ def processar_sap_arquivo(caminho: Path, regras: dict, dados: Path):
     chave = "zsd042" if tipo == "sap_zsd042" else "vl06o"
     fn = cockpit.tratar_zsd042 if chave == "zsd042" else cockpit.tratar_vl06o
     tratada, q, data_ext = fn(bruto, regras, nome)
+    bruta, nome_b = cockpit.anonimizar(conteudo, nome, regras, tipo)
     ext = data_ext.strftime("%Y-%m-%dT%H:%M:%S")
     pasta = dados / PASTA_SAP / ext[:10] / f"{ext[11:13]}{ext[14:16]}__{Path(nome).stem.replace('.csv', '')}"
     pasta.mkdir(parents=True, exist_ok=True)
 
-    # base crua: repositório público, então cliente, preço, recebedor e usuário saem (mesmo se o robô já tirou)
-    bruta, nome_b = conteudo, nome
-    if regras.get("privacidade", {}).get("anonimizar_sap_na_bruta", True):
-        bruta, nome_b = cockpit.anonimizar_sap(conteudo, nome, regras=regras)
-    elif bruta[:2] == b"\x1f\x8b":
-        bruta = gzip.decompress(bruta)
+    # base crua: repositório público, só a lista branca de colunas (mesmo se o robô já tirou o resto)
     nome_bruta = "bruta" + "".join(Path(nome_b.replace(".gz", "")).suffixes or [".csv"]) + ".gz"
     for antiga in pasta.glob("bruta.*.gz"):
         antiga.unlink()
@@ -384,17 +500,11 @@ def recalcular_sap(dados: Path, regras: dict):
     return sap
 
 
-def reprocessar_sap(dados: Path, regras: dict) -> int:
+def reprocessar_sap(dados: Path, regras: dict, erros: list | None = None) -> int:
     """Reaplica as regras atuais em todas as bases SAP cruas do histórico."""
-    import tempfile
     brutas = sorted((dados / PASTA_SAP).glob("*/*/bruta.*.gz"))
     (dados / "publicado" / "historico_sap.json").unlink(missing_ok=True)
-    with tempfile.TemporaryDirectory() as tmp:
-        for b in brutas:
-            nome = b.parent.name.split("__", 1)[-1] + "".join(Path(b.name).suffixes[:-1])
-            orig = Path(tmp) / nome
-            orig.write_bytes(gzip.decompress(b.read_bytes()))
-            processar_sap_arquivo(orig, regras, dados)
+    _reprocessar_lote(brutas, processar_sap_arquivo, dados, regras, erros)
     return len(brutas)
 
 
@@ -410,25 +520,31 @@ def reconstruir_ultima_bruta(dados: Path):
     return tmp
 
 
-def reprocessar_tudo(dados: Path, regras: dict) -> int:
+def reprocessar_tudo(dados: Path, regras: dict, erros: list | None = None) -> int:
     """Reaplica as regras atuais em todas as bases cruas do histórico, da mais antiga à mais nova.
-    Refaz base tratada, visões, índice do histórico e a versão publicada."""
-    import tempfile
+    Refaz base tratada, visões, índice do histórico e a versão publicada. Um erro numa base não interrompe as
+    outras: vai para `erros` e para data/rejeitados/log.json."""
     brutas = sorted((dados / "historico").glob("*/*/bruta.*.gz"))
     pub = dados / "publicado"
     for arq in ("dashboard.json", "historico.json", "base_tratada.csv.gz"):
         (pub / arq).unlink(missing_ok=True)
-    with tempfile.TemporaryDirectory() as tmp:
-        for b in brutas:
-            nome = b.parent.name.split("__", 1)[-1] + "".join(Path(b.name).suffixes[:-1])
-            orig = Path(tmp) / nome
-            orig.write_bytes(gzip.decompress(b.read_bytes()))
-            processar_arquivo(orig, regras, dados)
-    reprocessar_cubagem(dados, regras)
+    _reprocessar_lote(brutas, processar_arquivo, dados, regras, erros)
+    reprocessar_cubagem(dados, regras, erros)
     recalcular_cubagem(dados, regras)
-    reprocessar_sap(dados, regras)
+    reprocessar_sap(dados, regras, erros)
     recalcular_sap(dados, regras)
     return len(brutas)
+
+
+def versao_site() -> str:
+    """Versão do app = hash do que é código (site/, pipeline/, regras). NÃO depende de data nem dos dados
+    publicados: publicar uma base nova não muda a versão (e não pede "Nova versão" no painel)."""
+    h = hashlib.sha256()
+    arqs = sorted(p for p in (RAIZ / "site").rglob("*") if p.is_file()) + sorted((RAIZ / "pipeline").glob("*.py")) \
+        + [RAIZ / "config" / "regras.json"]
+    for f in arqs:
+        h.update(f.relative_to(RAIZ).as_posix().encode() + b"\0" + f.read_bytes().replace(b"\r\n", b"\n") + b"\0")
+    return h.hexdigest()[:12]
 
 
 def build_site(destino: Path, dados: Path):
@@ -441,17 +557,23 @@ def build_site(destino: Path, dados: Path):
     if (dados / "publicado").exists():
         shutil.copytree(dados / "publicado", destino / "data", dirs_exist_ok=True)
     (destino / ".nojekyll").write_text("")
-    # PWA: versão do service worker muda a cada publicação (força o app a se atualizar)
-    from datetime import datetime
+    # PWA: a versão do service worker e das URLs dos assets muda só quando o código muda
+    v = versao_site()
     sw = destino / "sw.js"
     if sw.exists():
-        sw.write_text(sw.read_text("utf-8").replace("__VERSAO__", datetime.now().strftime("%Y%m%d%H%M%S")), "utf-8")
+        sw.write_text(sw.read_text("utf-8").replace("__VERSAO__", v), "utf-8")
+    idx = destino / "index.html"
+    if idx.exists():
+        html = idx.read_text("utf-8")
+        for asset in ("assets/app.css", "assets/app.js", "assets/equipe.js"):
+            html = html.replace(f'"{asset}"', f'"{asset}?v={v}"')
+        idx.write_text(html, "utf-8")
     try:
         import icones
         icones.gerar(destino / "icons")
     except Exception as e:  # noqa: BLE001
         print(f"⚠ ícones PNG não gerados: {e}")
-    print(f"✔ site montado em {destino}")
+    print(f"✔ site montado em {destino} (versão {v})")
 
 
 def main():
@@ -466,6 +588,11 @@ def main():
                     help="reaplica as regras atuais em todas as bases cruas do histórico")
     ap.add_argument("--reprocessar-ultima", action="store_true",
                     help="reaplica as regras atuais na base crua mais recente do histórico")
+    ap.add_argument("--reprocessar-se-mudou", action="store_true",
+                    help="reprocessa todo o histórico se versao_regras ou o hash de pipeline/regras mudaram "
+                         "em relação ao que o painel publicado registrou")
+    ap.add_argument("--aceitar-base-parcial", action="store_true",
+                    help="publica a base nova mesmo que pareça parcial (poucas linhas / janela mais curta)")
     a = ap.parse_args()
 
     regras = json.loads(Path(a.regras).read_text("utf-8"))
@@ -474,9 +601,13 @@ def main():
         p for p in Path(a.entrada).glob("*") if p.is_file() and not p.name.startswith(".")
         and p.suffix.lower() in (".csv", ".gz", ".xlsx", ".txt"))
 
+    erros_hist: list = []
+    if a.reprocessar_se_mudou and not a.reprocessar_tudo and precisa_reprocessar(dados, regras):
+        print("↻ regras ou pipeline mudaram desde a última publicação: reprocessando o histórico")
+        a.reprocessar_tudo = True
     if a.reprocessar_tudo:
-        n = reprocessar_tudo(dados, regras)
-        print(f"↻ {n} bases do histórico reprocessadas com as regras atuais")
+        n = reprocessar_tudo(dados, regras, erros_hist)
+        print(f"↻ {n} bases do histórico reprocessadas com as regras atuais ({len(erros_hist)} com erro)")
     if a.reprocessar_ultima and not arquivos and not a.reprocessar_tudo:
         ult = reconstruir_ultima_bruta(dados)
         if ult:
@@ -487,22 +618,35 @@ def main():
     erros = 0
     for arq in arquivos:
         try:
-            processar_arquivo(arq, regras, dados)
+            processar_arquivo(arq, regras, dados, aceitar_parcial=a.aceitar_base_parcial)
             if not a.arquivo and not a.manter_entrada:
                 arq.unlink()
         except Exception as e:  # noqa: BLE001
             erros += 1
-            print(f"✖ {arq.name}: {e}", file=sys.stderr)
+            print(f"✖ {arq.name}: {_motivo(e)}", file=sys.stderr)
+            print(f"::warning::Arquivo rejeitado {arq.name}: {_motivo(e)}")
+            registrar_rejeicao(dados, arq.name, e)
+            if not a.arquivo and not a.manter_entrada:
+                arq.unlink(missing_ok=True)   # a crua tem dados pessoais: não pode ser commitada
 
     # base principal nova ou regras novas: refaz o cruzamento com a última cubagem guardada
     if arquivos or a.reprocessar_tudo:
-        recalcular_cubagem(dados, regras)
-        recalcular_sap(dados, regras)
+        for f in (recalcular_cubagem, recalcular_sap):
+            try:
+                f(dados, regras)
+            except Exception as e:  # noqa: BLE001
+                erros += 1
+                print(f"✖ {f.__name__}: {_motivo(e)}", file=sys.stderr)
+                registrar_rejeicao(dados, f.__name__, e)
     if not arquivos:
         print("Nenhuma base nova em data/entrada/.")
+    aplicar_avisos(dados)
     if a.build_site:
         build_site(Path(a.build_site), dados)
-    sys.exit(1 if erros else 0)
+    if erros:
+        print(f"⚠ {erros} arquivo(s) rejeitado(s); o restante foi processado.", file=sys.stderr)
+    # arquivos explícitos (uso local) mantêm o código de saída de erro; no pipeline um arquivo ruim não trava o resto
+    sys.exit(1 if erros and (a.arquivo or a.manter_entrada) else 0)
 
 
 if __name__ == "__main__":

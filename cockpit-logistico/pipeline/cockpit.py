@@ -48,6 +48,23 @@ ETAPAS = [
 ]
 
 
+def parse_data_wms(serie: pd.Series) -> pd.Series:
+    """Data/hora do WMS como texto -> datetime. Regra: texto ISO ('2026-05-12 00:00:00', como o pandas lê as
+    células de data do .xlsx) é ANO-MÊS-DIA; texto com '/' é DIA/MÊS/ANO ('12/05/2026 10:00:00', CSV do WMS).
+    Nunca se aplica dayfirst a texto ISO (trocaria dia e mês quando o dia é <= 12). Ilegível vira NaT."""
+    s = serie.astype("string").str.strip()
+    iso = s.str.match(r"^\d{4}-\d{2}-\d{2}", na=False)
+    d = pd.to_datetime(s.where(iso), format="ISO8601", errors="coerce")
+    br = s.notna() & (s != "") & ~iso
+    if br.any():
+        b = pd.to_datetime(s.where(br), format="%d/%m/%Y %H:%M:%S", errors="coerce")
+        faltou = br & b.isna()
+        if faltou.any():   # só data, ou 'dd.mm.aaaa': dia primeiro
+            b = b.fillna(pd.to_datetime(s.where(faltou), dayfirst=True, errors="coerce"))
+        d = d.fillna(b)
+    return d
+
+
 def aplicar_data_referencia(df: pd.DataFrame, regras: dict) -> tuple[pd.DataFrame, pd.Series]:
     """Acrescenta (ou refaz) a coluna 'Data referência' por canal. Devolve (df, caiu_no_cadastro).
 
@@ -105,54 +122,142 @@ def extrair_data_exportacao(nome_arquivo: str | None):
 
 
 # ----------------------------------------------------------------------------- privacidade
-def anonimizar_bruta(conteudo: bytes, nome_arquivo: str = "", coluna: str = "Destinatário",
-                     manter_transportadoras: set | None = None, manter_destinatarios: set | None = None):
-    """Esvazia a coluna de nome do cliente mantendo TODO o resto da base crua igual
-    (mesmas colunas, separador, codificação, quebras de linha e valores).
-    Linhas cuja transportadora está em `manter_transportadoras` (transferências, ex. O PROPRIO)
-    mantêm o destinatário. Retorna (bytes, nome_arquivo). Arquivos .xlsx viram CSV (;)."""
+# O repositório e o site são públicos. Tudo o que é guardado ou publicado a partir de uma exportação passa por
+# UMA função (`anonimizar`), no pipeline e no navegador, com os mesmos argumentos: LISTA BRANCA de colunas
+# (regras.json › colunas_publicaveis). O que não está na lista é descartado, não esvaziado: coluna nova ou
+# desconhecida do WMS/SAP nunca chega ao git.
+MARCADOR_CLIENTE = "(CLIENTE)"
+COLUNAS_CUBAGEM_PUBLICAVEIS = ["Pedido de Venda", "Nota Fiscal", "Carga", "Cubagem (m³)", "Transportadora",
+                               "Status da Nota Fiscal", "Cadastrada em"]
+COLUNAS_ZSD042_PUBLICAVEIS = ["Remessa", "Tipo de Lista", "Data de criação", "Criado em", "Hora da criação",
+                              "Canal distribuição", "Qtd.remessa", "Tipo doc.vendas", "Nome.1", "Transportadora",
+                              "Incoterms", "Incoterm", "Escritório de vendas", "Centro", "Depósito",
+                              "Bloq.Fat.Fornecimento"]
+COLUNAS_VL06O_PUBLICAVEIS = ["Remessa", "St.mov.mercadorias", "Canal distribuição", "Qtd.remessa", "Centro",
+                             "Depósito", "Data SM"]
+PUBLICAVEIS_PADRAO = {"base": COLUNAS_ESPERADAS, "cubagem": COLUNAS_CUBAGEM_PUBLICAVEIS,
+                      "sap_zsd042": COLUNAS_ZSD042_PUBLICAVEIS, "sap_vl06o": COLUNAS_VL06O_PUBLICAVEIS}
+
+
+def colunas_publicaveis(regras: dict | None, tipo: str) -> list:
+    """Lista branca de colunas da base crua do `tipo` ('base', 'cubagem', 'sap_zsd042', 'sap_vl06o')."""
+    lista = ((regras or {}).get("colunas_publicaveis") or {}).get(tipo)
+    return list(lista) if lista else list(PUBLICAVEIS_PADRAO[tipo])
+
+
+def _nomes_unicos(cab: list) -> list:
+    """Cabeçalhos repetidos ficam como o pandas lê: 'Nome', 'Nome.1', 'Nome.2'."""
+    vistos: dict = {}
+    out = []
+    for c in cab:
+        n = vistos.get(c, 0)
+        vistos[c] = n + 1
+        out.append(c if n == 0 else f"{c}.{n}")
+    return out
+
+
+def _anonimizar_tabela(conteudo: bytes, nome_arquivo: str, manter, mutar=None):
+    """Mantém só as colunas cujo nome (sem acento/pontuação/caixa) está em `manter`; o resto é descartado.
+    `mutar(cabecalho, linhas)` altera as linhas mantidas no lugar. CSV: preserva separador, codificação e quebra de
+    linha. .xlsx vira CSV (;). Retorna (bytes, nome_arquivo)."""
     import csv
-    manter = {normalizar_texto(t) for t in (manter_transportadoras or ())}
-    internos = {normalizar_texto(d) for d in (manter_destinatarios or ())}
-    eh_transf = lambda v: bool(manter) and normalizar_texto(_limpar_nome(v)) in manter
-    # sem lista de internos, mantém todo destinatário das transferências; com lista, só os internos
-    eh_interno = lambda d: not internos or normalizar_texto(_limpar_nome(d)) in internos
+    permitido = {normalizar_texto(c) for c in manter}
     if conteudo[:2] == b"\x1f\x8b":
         conteudo = gzip.decompress(conteudo)
         nome_arquivo = re.sub(r"\.gz$", "", nome_arquivo or "", flags=re.I)
-    if conteudo[:2] == b"PK" or (nome_arquivo or "").lower().endswith((".xlsx", ".xls")):
+    xlsx = conteudo[:2] == b"PK" or (nome_arquivo or "").lower().endswith((".xlsx", ".xls"))
+    enc, sep, fim, texto = "utf-8-sig", ";", "\n", ""
+    if xlsx:
         df = pd.read_excel(io.BytesIO(conteudo), dtype=str)
-        if coluna in df.columns:
-            keep = (df["Transportadora"].map(eh_transf) & df[coluna].map(eh_interno)) if "Transportadora" in df.columns else False
-            df[coluna] = df[coluna].where(keep, "")
-        nome = re.sub(r"\.xlsx?$", ".csv", nome_arquivo or "base.xlsx", flags=re.I)
-        return df.to_csv(index=False, sep=";").encode("utf-8-sig"), nome
-    enc = "utf-8"
-    for e in ("utf-8-sig", "cp1252", "latin-1"):
-        try:
-            texto = conteudo.decode(e); enc = e; break
-        except UnicodeDecodeError:
-            continue
-    fim = "\r\n" if "\r\n" in texto[:5000] else "\n"
-    primeira = texto.split("\n", 1)[0]
-    sep = ";" if primeira.count(";") > primeira.count(",") else ","
-    linhas = list(csv.reader(io.StringIO(texto, newline=""), delimiter=sep))
-    if not linhas:
-        return conteudo, nome_arquivo
-    cab = [re.sub(r"\s+", " ", c).strip() for c in linhas[0]]
-    if coluna not in cab:
-        return conteudo, nome_arquivo
-    i = cab.index(coluna)
-    it = cab.index("Transportadora") if "Transportadora" in cab else None
-    for r in linhas[1:]:
-        if len(r) > i and not (it is not None and len(r) > it and eh_transf(r[it]) and eh_interno(r[i])):
-            r[i] = ""
+        cab = [re.sub(r"\s+", " ", str(c)).strip() for c in df.columns]
+        linhas = df.astype(object).where(df.notna(), "").values.tolist()
+        nome_arquivo = re.sub(r"\.xlsx?$", ".csv", nome_arquivo or "base.xlsx", flags=re.I)
+    else:
+        enc = "utf-8"
+        for e in ("utf-8-sig", "cp1252", "latin-1"):
+            try:
+                texto = conteudo.decode(e); enc = e; break
+            except UnicodeDecodeError:
+                continue
+        fim = "\r\n" if "\r\n" in texto[:5000] else "\n"
+        primeira = texto.split("\n", 1)[0]
+        sep = ";" if primeira.count(";") > primeira.count(",") else ","
+        todas = list(csv.reader(io.StringIO(texto, newline=""), delimiter=sep))
+        if not todas:
+            return b"", nome_arquivo
+        cab, linhas = [re.sub(r"\s+", " ", c).strip() for c in todas[0]], todas[1:]
+        if cab and cab[0].startswith("\ufeff"):
+            cab[0] = cab[0].lstrip("\ufeff")
+    cab = _nomes_unicos(cab)
+    idx = [i for i, c in enumerate(cab) if normalizar_texto(c) in permitido]
+    cab_out = [cab[i] for i in idx]
+    linhas_out = [[("" if i >= len(r) or r[i] is None else str(r[i])) for i in idx] for r in linhas]
+    if mutar:
+        mutar(cab_out, linhas_out)
     out = io.StringIO(newline="")
-    csv.writer(out, delimiter=sep, lineterminator=fim).writerows(linhas)
+    csv.writer(out, delimiter=sep, lineterminator=fim).writerows([cab_out, *linhas_out])
     txt = out.getvalue()
-    if not texto.endswith(("\n", "\r")):
+    if not xlsx and texto and not texto.endswith(("\n", "\r")) and linhas_out:
         txt = txt[: -len(fim)]
     return txt.encode("utf-8-sig" if enc == "utf-8-sig" else enc), nome_arquivo
+
+
+def anonimizar_bruta(conteudo: bytes, nome_arquivo: str = "", coluna: str = "Destinatário",
+                     manter_transportadoras: set | None = None, manter_destinatarios: set | None = None,
+                     colunas=None, marcador: str = MARCADOR_CLIENTE):
+    """Base crua do Acompanhamento Geral para o repositório público: só as colunas da lista branca (`colunas`,
+    por padrão as 19 colunas que o pipeline lê). Na coluna `coluna` (Destinatário) o nome do cliente vira o
+    `marcador`; só o destinatário INTERNO (`manter_destinatarios`) de uma transferência (transportadora em
+    `manter_transportadoras`, ex. O PROPRIO) é mantido. Sem lista de internos, ninguém é interno (fail-closed).
+    Destinatário já vazio continua vazio. Reprocessar a crua anonimizada dá o mesmo resultado que a original."""
+    transf = {normalizar_texto(t) for t in (manter_transportadoras or ())}
+    internos = {normalizar_texto(d) for d in (manter_destinatarios or ())}
+    alvo = normalizar_texto(coluna)
+
+    def mutar(cab, linhas):
+        norm = [normalizar_texto(c) for c in cab]
+        if alvo not in norm:
+            return
+        i = norm.index(alvo)
+        it = norm.index("TRANSPORTADORA") if "TRANSPORTADORA" in norm else None
+        for r in linhas:
+            if not _limpar_nome(r[i]):
+                r[i] = ""
+                continue
+            eh_transf = it is not None and normalizar_texto(_limpar_nome(r[it])) in transf if transf else False
+            if not (eh_transf and normalizar_texto(_limpar_nome(r[i])) in internos):
+                r[i] = marcador
+    return _anonimizar_tabela(conteudo, nome_arquivo, colunas if colunas is not None else COLUNAS_ESPERADAS, mutar)
+
+
+def anonimizar_cubagem(conteudo: bytes, nome_arquivo: str = "", regras: dict | None = None):
+    """Cubagem crua para o repositório público: só a lista branca (sem cliente, CNPJ, cidade/UF, valor da NF,
+    observação, usuário...). Retorna (bytes, nome_arquivo); .xlsx vira CSV (;)."""
+    return _anonimizar_tabela(conteudo, nome_arquivo, colunas_publicaveis(regras, "cubagem"))
+
+
+def anonimizar_sap(conteudo: bytes, nome_arquivo: str = "", regras: dict | None = None, tipo: str | None = None):
+    """ZSD042 / VL06O cruas para o repositório público: só a lista branca da base (sem cliente, preço, recebedor,
+    usuário, região...). A transportadora (`Nome.1`) fica. Retorna (bytes, nome_arquivo); .xlsx vira CSV (;)."""
+    tipo = tipo or detectar_tipo(conteudo, nome_arquivo)
+    if tipo not in ("sap_zsd042", "sap_vl06o"):
+        raise ValueError("Arquivo não parece ser a ZSD042 nem a VL06O do SAP.")
+    return _anonimizar_tabela(conteudo, nome_arquivo, colunas_publicaveis(regras, tipo))
+
+
+def anonimizar(conteudo: bytes, nome_arquivo: str, regras: dict, tipo: str | None = None):
+    """ÚNICO ponto de anonimização de qualquer exportação (WMS, cubagem, ZSD042, VL06O), usado pelo pipeline e
+    pelo navegador com os mesmos argumentos. Retorna (bytes, nome_arquivo)."""
+    tipo = tipo or detectar_tipo(conteudo, nome_arquivo)
+    if tipo == "cubagem":
+        return anonimizar_cubagem(conteudo, nome_arquivo, regras)
+    if tipo.startswith("sap_"):
+        return anonimizar_sap(conteudo, nome_arquivo, regras, tipo)
+    return anonimizar_bruta(
+        conteudo, nome_arquivo, manter_transportadoras=set(regras.get("transportadoras_excluidas", [])),
+        manter_destinatarios=set(regras.get("destinatarios_internos", [])),
+        colunas=colunas_publicaveis(regras, "base"),
+        marcador=(regras.get("privacidade") or {}).get("marcador_cliente", MARCADOR_CLIENTE))
 
 
 # ----------------------------------------------------------------------------- leitura
@@ -211,6 +316,13 @@ def detectar_tipo(conteudo: bytes, nome_arquivo: str = "") -> str:
 
 
 # ----------------------------------------------------------------------------- tratamento
+def _duplicado_ultimo(s: pd.Series) -> pd.Series:
+    """Duplicado de pedido (mantém a última ocorrência). Pedido vazio/NaN nunca é duplicado: são pedidos
+    distintos sem chave, não o mesmo pedido repetido."""
+    t = s.astype("string").str.strip()
+    return t.duplicated(keep="last") & t.notna() & (t != "")
+
+
 def _mapas(regras: dict):
     dep_canal = {d.upper(): canal for canal, deps in regras["canais"].items() for d in deps}
     st_map = {}
@@ -231,12 +343,7 @@ def tratar(df_bruto: pd.DataFrame, regras: dict, nome_arquivo: str = ""):
 
     # Tipos
     for c in COLS_DATA:
-        s = df[c].astype("string").str.strip()
-        d = pd.to_datetime(s, format="%d/%m/%Y %H:%M:%S", errors="coerce")
-        faltou = d.isna() & s.notna() & (s != "")
-        if faltou.any():
-            d = d.fillna(pd.to_datetime(s.where(faltou), dayfirst=True, errors="coerce"))
-        df[c] = d
+        df[c] = parse_data_wms(df[c])
     for c in COLS_QTD:
         df[c] = pd.to_numeric(df[c], errors="coerce").fillna(0).astype(int)
 
@@ -265,12 +372,17 @@ def tratar(df_bruto: pd.DataFrame, regras: dict, nome_arquivo: str = ""):
     outros = df.loc[m_outro_dep & ~m_proprio, "Classificação Tipo Pedido"].value_counts()
     q["removido_outros_depositos"] = {str(k): int(v) for k, v in outros.items()}
 
+    # pedidos fora do escopo do Cockpit (outro depósito / sem classificação): o cruzamento com o SAP precisa
+    # saber que existem no WMS para não os tratar como "pendentes de integração"
+    fora = _chave_doc(df.loc[(m_outro_dep | m_sem_class) & ~m_proprio, "Pedido de Venda"]).dropna()
+    q["pedidos_fora_do_escopo"] = sorted(set(fora))[:50000]
+
     transf = df[m_proprio].copy()
     df_bruto_datas = df[COLS_DATA]  # inclui transferências (para a data de extração de reserva)
     df = df[~(m_proprio | m_sem_class | m_outro_dep)].copy()
 
     # Duplicidades de pedido (mantém a ocorrência mais recente)
-    dup = df["Pedido de Venda"].duplicated(keep="last")
+    dup = _duplicado_ultimo(df["Pedido de Venda"])
     q["pedidos_duplicados_removidos"] = int(dup.sum())
     df = df[~dup]
 
@@ -307,7 +419,7 @@ def tratar(df_bruto: pd.DataFrame, regras: dict, nome_arquivo: str = ""):
     transf["Status Cockpit"] = transf["Status Cockpit"].fillna("0. Status não mapeado")
     transf["Centro"] = transf["Centro"].fillna("Sem classificação")
     transf["Depósito"] = transf["Depósito"].fillna("–")
-    transf = transf[~transf["Pedido de Venda"].duplicated(keep="last")]
+    transf = transf[~_duplicado_ultimo(transf["Pedido de Venda"])]
     transf = transf[ordem].reset_index(drop=True)
     return df, q, data_ext, transf
 
@@ -671,10 +783,16 @@ def construir_dashboard(base: pd.DataFrame, qualidade: dict, data_ext: datetime,
         t = transferencias.copy()
         t["Status Cockpit"] = t["Status Cockpit"].astype(str)
         internos = {normalizar_texto(d) for d in regras.get("destinatarios_internos", [])}
-        vazio = t["Destinatário"].map(_limpar_nome) == ""  # histórico antigo gravado sem destinatário
-        interno = t["Destinatário"].map(lambda d: normalizar_texto(_limpar_nome(d)) in internos) if internos \
-            else pd.Series(True, index=t.index)
-        interno = interno | vazio
+        marcador = normalizar_texto(priv.get("marcador_cliente", MARCADOR_CLIENTE))
+        nome_d = t["Destinatário"].map(lambda d: normalizar_texto(_limpar_nome(d)))
+        vazio = nome_d == ""
+        # sem lista de internos ninguém é interno (a anonimização também esvazia todos); o marcador da base
+        # crua anonimizada é sempre cliente de fora: reprocessar a crua anonimizada = processar a original
+        interno = nome_d.isin(internos) & (nome_d != marcador)
+        # Destinatário vazio: base antiga gravada sem nenhum nome (todas as linhas vazias) não diz nada, fica como
+        # transferência; se há nomes na base, vazio = cliente de fora
+        if len(t) and vazio.all():
+            interno = interno | vazio
         # O PROPRIO para um destinatário de fora = cliente retirando com veículo próprio: nome não é publicado
         t["Tipo"] = np.where(interno, "Transferência", "Retirada pelo cliente")
         t["Destinatário"] = t["Destinatário"].where(interno & ~vazio)
@@ -762,11 +880,31 @@ SEM_TRANSPORTADORA = "(sem transportadora)"
 
 
 def parse_decimal_br(s: pd.Series) -> pd.Series:
-    """'0,045' -> 0.045 · '1.234,567' -> 1234.567 · '12.5' (sem vírgula) -> 12.5 · vazio ou ilegível -> NaN."""
+    """Texto numérico -> float. Regra única e determinística (fonte: WMS/SAP brasileiros e células .xlsx lidas como texto):
+      - com vírgula e ponto: o ÚLTIMO dos dois é o decimal ('1.234,567' e '1,234.567' -> 1234.567);
+      - só vírgula: uma vírgula é o decimal ('0,045', '1,234' -> 1.234); várias são milhar ('1,234,567' -> 1234567);
+      - só ponto: um ponto é o decimal ('12.5', '1.234' -> 1.234, como o .xlsx grava 1,234); vários são milhar
+        ('1.234.567' -> 1234567);
+      - vazio ou ilegível -> NaN."""
     t = s.astype("string").str.strip().str.replace(r"\s", "", regex=True)
-    br = t.str.contains(",", na=False)
-    t = t.where(~br, t.str.replace(".", "", regex=False).str.replace(",", ".", regex=False))
-    return pd.to_numeric(t, errors="coerce").astype("float64")
+
+    def um(v):
+        if v is None or v is pd.NA or v == "":
+            return np.nan
+        c, p = v.count(","), v.count(".")
+        if c and p:
+            dec = "," if v.rfind(",") > v.rfind(".") else "."
+            mil = "." if dec == "," else ","
+            v = v.replace(mil, "").replace(dec, ".")
+        elif c:
+            v = v.replace(",", ".") if c == 1 else v.replace(",", "")
+        elif p > 1:
+            v = v.replace(".", "")
+        try:
+            return float(v)
+        except ValueError:
+            return np.nan
+    return pd.Series([um(v) for v in t], index=s.index, dtype="float64")
 
 
 def _chave_doc(s: pd.Series) -> pd.Series:
@@ -784,46 +922,6 @@ def ler_cubagem(conteudo: bytes, nome_arquivo: str = "") -> pd.DataFrame:
         raise ValueError("Arquivo não parece ser a exportação 'Acompanhamento Saída por Nota Fiscal'. "
                          "Colunas ausentes: " + ", ".join(faltando))
     return df.rename(columns={col: COL_M3}) if col != COL_M3 else df
-
-
-def anonimizar_cubagem(conteudo: bytes, nome_arquivo: str = "", colunas=("Destinatário",)):
-    """Esvazia as colunas pessoais (nome e CPF/CNPJ do destinatário, entrega, motorista) da base crua da
-    cubagem, mantendo todo o resto igual. Retorna (bytes, nome_arquivo). .xlsx vira CSV (;)."""
-    import csv
-    alvo = {re.sub(r"\s+", " ", c).strip() for c in colunas}
-    if conteudo[:2] == b"\x1f\x8b":
-        conteudo = gzip.decompress(conteudo)
-        nome_arquivo = re.sub(r"\.gz$", "", nome_arquivo or "", flags=re.I)
-    if conteudo[:2] == b"PK" or (nome_arquivo or "").lower().endswith((".xlsx", ".xls")):
-        df = pd.read_excel(io.BytesIO(conteudo), dtype=str)
-        for c in df.columns:
-            if re.sub(r"\s+", " ", str(c)).strip() in alvo:
-                df[c] = ""
-        nome = re.sub(r"\.xlsx?$", ".csv", nome_arquivo or "base.xlsx", flags=re.I)
-        return df.to_csv(index=False, sep=";").encode("utf-8-sig"), nome
-    enc = "utf-8"
-    for e in ("utf-8-sig", "cp1252", "latin-1"):
-        try:
-            texto = conteudo.decode(e); enc = e; break
-        except UnicodeDecodeError:
-            continue
-    fim = "\r\n" if "\r\n" in texto[:5000] else "\n"
-    primeira = texto.split("\n", 1)[0]
-    sep = ";" if primeira.count(";") > primeira.count(",") else ","
-    linhas = list(csv.reader(io.StringIO(texto, newline=""), delimiter=sep))
-    if not linhas:
-        return conteudo, nome_arquivo
-    idx = [i for i, c in enumerate(linhas[0]) if re.sub(r"\s+", " ", c).strip() in alvo]
-    for r in linhas[1:]:
-        for i in idx:
-            if len(r) > i:
-                r[i] = ""
-    out = io.StringIO(newline="")
-    csv.writer(out, delimiter=sep, lineterminator=fim).writerows(linhas)
-    txt = out.getvalue()
-    if not texto.endswith(("\n", "\r")):
-        txt = txt[: -len(fim)]
-    return txt.encode("utf-8-sig" if enc == "utf-8-sig" else enc), nome_arquivo
 
 
 def tratar_cubagem(df_bruto: pd.DataFrame, regras: dict, nome_arquivo: str = ""):
@@ -1005,7 +1103,7 @@ def recruzar_cubagem(cubagem: dict, dash: dict | None, regras: dict) -> dict:
 # ZSD042: remessas liberadas para embarque / bloqueadas para faturamento (1 linha por item).
 # VL06O : remessas de saída com o status da saída de mercadorias (SM) (1 linha por item).
 # Cada base vira 1 linha por Remessa e é cruzada com o WMS (Remessa SAP = Pedido de Venda do WMS).
-# Nada de cliente, preço ou usuário passa daqui: Nome, Preço crédito, Recebedor e Criado por saem na anonimização.
+# Nada de cliente, preço, região ou usuário passa daqui: a anonimização guarda só a lista branca de colunas.
 SAP_PADRAO = {
     "canais_distribuicao": {"24": "E-COMMERCE", "40": "LOJAS", "19": "GARANTIA"},
     "status": {"pendente": "0. Pendente de integração no WMS", "bloqueada": "Bloqueada no SAP",
@@ -1015,9 +1113,8 @@ SAP_PADRAO = {
     "status_sm": {"C": "Concluído", "A": "Aberto (não faturado)", "sem": "Sem VL06O"},
     "incoterm_fob": "FOB", "margem_cobertura_horas": 0,
     "idade_pendente_atencao_horas": 4, "idade_pendente_critica_horas": 24,
-    "colunas_a_esvaziar": ["Nome", "Preço crédito", "Recebedor mercadoria", "Nome recebedor merc.", "Criado por"],
 }
-COLS_ZSD = ["Remessa", "Criada em", "Tipo doc.vendas", "Transportadora", "Incoterm", "Escritório de vendas", "Região",
+COLS_ZSD = ["Remessa", "Criada em", "Tipo doc.vendas", "Transportadora", "Incoterm", "Escritório de vendas",
             "Centro SAP", "Depósito SAP", "Canal cód.", "Canal", "Lista", "Bloqueio", "Itens", "Qtd"]
 COLS_VL = ["Remessa", "Centro SAP", "Depósito SAP", "Canal cód.", "Canal", "Status SM", "Data SM", "Itens", "Qtd"]
 
@@ -1101,13 +1198,6 @@ def ler_sap(conteudo: bytes, nome_arquivo: str = ""):
                      "a VL06O, de Remessa e St.mov.mercadorias.")
 
 
-def anonimizar_sap(conteudo: bytes, nome_arquivo: str = "", colunas=None, regras: dict | None = None):
-    """Esvazia nome do cliente, preço, recebedor e usuário da base crua do SAP. Mantém o resto (inclusive a
-    transportadora, coluna Nome.1). Retorna (bytes, nome_arquivo); .xlsx vira CSV (;)."""
-    cols = colunas if colunas is not None else _cfg_sap(regras or {})["colunas_a_esvaziar"]
-    return anonimizar_cubagem(conteudo, nome_arquivo, cols)
-
-
 def _data_ext_sap(nome_arquivo: str):
     data_ext = extrair_data_exportacao(nome_arquivo)
     origem = "nome do arquivo" if data_ext else "horário do processamento"
@@ -1131,7 +1221,7 @@ def tratar_zsd042(df_bruto: pd.DataFrame, regras: dict, nome_arquivo: str = ""):
         "Remessa": rem, "Criada em": cria, "Tipo doc.vendas": _txt(df, c("Tipo doc.vendas")),
         "Transportadora": _txt(df, c("Nome.1", "Transportadora")).map(lambda v: _limpar_nome(v) or None if isinstance(v, str) and v else None),
         "Incoterm": _txt(df, c("Incoterms", "Incoterm")).map(lambda v: v.upper() if isinstance(v, str) and v else None),
-        "Escritório de vendas": _txt(df, c("Escritório de vendas")), "Região": _txt(df, c("Região")),
+        "Escritório de vendas": _txt(df, c("Escritório de vendas")),
         "Centro SAP": _txt(df, c("Centro")).map(lambda v: v.upper() if isinstance(v, str) and v else None),
         "Depósito SAP": _txt(df, c("Depósito")).map(lambda v: v.upper() if isinstance(v, str) and v else None),
         "Canal cód.": cod, "_bloq": lista_n.str.contains(cfg["texto_lista_bloqueada"], regex=False),
@@ -1142,7 +1232,7 @@ def tratar_zsd042(df_bruto: pd.DataFrame, regras: dict, nome_arquivo: str = ""):
     it = it[it["Remessa"].notna()]
     g = it.groupby("Remessa", sort=False)
     out = g.agg({"Criada em": "min", "Tipo doc.vendas": "first", "Transportadora": "first", "Incoterm": "first",
-                 "Escritório de vendas": "first", "Região": "first", "Centro SAP": "first", "Depósito SAP": "first",
+                 "Escritório de vendas": "first", "Centro SAP": "first", "Depósito SAP": "first",
                  "Canal cód.": "first", "_bloq": "max", "_lib": "max", "Bloqueio": _junta, "Qtd": "sum"})
     out["Itens"] = g.size()
     out = out.reset_index()
@@ -1225,6 +1315,7 @@ def wms_para_sap(dash: dict | None, tratada: pd.DataFrame | None = None) -> dict
     if tratada is not None:
         ped = tratada[[c for c in ("Pedido de Venda", "Canal", "Centro", "Depósito", "Status Cockpit") if c in tratada.columns]].copy()
     return {"pedidos": ped, "transferencias": _df_registros(dash.get("transferencias")),
+            "fora_do_escopo": list(((dash.get("qualidade") or {}).get("pedidos_fora_do_escopo")) or []),
             "inicio": ((dash.get("meta") or {}).get("periodo_base") or {}).get("inicio"),
             "inicio_por_canal": ((dash.get("meta") or {}).get("periodo_base") or {}).get("inicio_por_canal") or {},
             "data_extracao": (dash.get("meta") or {}).get("data_extracao"),
@@ -1269,6 +1360,7 @@ def montar_sap(zsd: dict | None, vl: dict | None, wms: dict | None, regras: dict
         if partes:
             idx = pd.concat(partes).drop_duplicates("_k", keep="last").set_index("_k")
 
+    fora_wms = set(wms.get("fora_do_escopo") or []) if cruza else set()
     z_ok, vz = zsd is not None, None
     zsd_out = None
     z = None
@@ -1278,7 +1370,11 @@ def montar_sap(zsd: dict | None, vl: dict | None, wms: dict | None, regras: dict
         z["Centro WMS"] = z["Remessa"].map(idx["Centro"]) if cruza else None
         z["Depósito WMS"] = z["Remessa"].map(idx["Depósito"]) if cruza else None
         z["Status WMS"] = z["Remessa"].map(idx["Status Cockpit"]) if cruza else None
-        no_wms = z["Remessa"].isin(idx.index) if cruza else pd.Series(False, index=z.index)
+        if cruza and fora_wms:
+            z["Status WMS"] = z["Status WMS"].where(z["Status WMS"].notna() | ~z["Remessa"].isin(fora_wms), "Fora do escopo do Cockpit")
+        fora = fora_wms
+        # pedido que o WMS recebeu mas o Cockpit não acompanha (outro depósito): existe no WMS, não é pendência
+        no_wms = (z["Remessa"].isin(idx.index) | z["Remessa"].isin(fora)) if cruza else pd.Series(False, index=z.index)
         bloq = z["Lista"].eq("Bloqueada")
         antiga = (z["_t"] < ext_wms) if ext_wms is not None else pd.Series(False, index=z.index)
         # cada canal tem o seu início (data de referência por canal): vale o do canal da remessa, se houver
