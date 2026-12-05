@@ -28,7 +28,7 @@ Opções úteis: `sap.layout_vl06o` (ex.: `/COCKPIT`, vazio = não troca o layou
 4. Testes automatizados (sem SAP/rede), a partir de `cockpit-logistico`: `py -3 -m pytest robo/tests`.
 
 ## Modos
-- `--ciclo`: consulta o pedido a cada `ciclo.intervalo_s` (120 s); cada `id` é processado uma única vez; heartbeat a cada 30 min no máximo.
+- `--ciclo`: consulta o pedido a cada `ciclo.intervalo_s` (120 s); cada `id` é processado uma única vez; heartbeat só quando o `robo_visto_em` publicado tem mais de 30 min (sem commit à toa); o laço sobrevive a qualquer erro (menos Ctrl+C) e o pedido só é marcado como tratado depois do resultado. A trava `sap.lock` guarda PID e hora de início do processo (instale `psutil` para checagem mais precisa; opcional). `instalar_agendamento.ps1` configura reinício automático em falha.
 - `--agendado`: ZSD042 dos últimos 7 dias e VL06O de hoje a +7 (configurável; ou os últimos intervalos pedidos, se `usar_ultimos_intervalos_solicitados`). Espera até `espera_max_sap_min` se uma extração do ciclo estiver em curso.
 - `--uma-vez`, `--teste-parse`, `--sem-envio`, `--config <arquivo>`.
 
