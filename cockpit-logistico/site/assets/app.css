@@ -162,6 +162,8 @@ button, input, select { font-family: inherit; }
 .faixa-publicado[data-nivel="aguarda"] { background: var(--brand-soft); }
 .faixa-publicado[data-nivel="aviso"] { background: color-mix(in srgb, var(--warning) 20%, var(--surface-1)); }
 .faixa-publicado { font-weight: 600; }
+.faixa-pipeline { background: color-mix(in srgb, var(--warning) 20%, var(--surface-1)); font-weight: 600; justify-content: flex-start; }
+.faixa-pipeline[hidden] { display: none; }
 .faixa-publicado[hidden] { display: none; }
 .pub-ok { font-weight: 600; margin: 0; }
 .pub-ok small { font-weight: 400; color: var(--text-secondary); margin-left: 6px; }

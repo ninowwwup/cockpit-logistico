@@ -25,11 +25,14 @@
   }
 
   // payload -> { ok: true, repo, token } | { ok: false, erro }   (a mensagem de erro nunca traz o conteúdo)
-  function decodificar(payload) {
+  // repoEsperado (o repositório que serve o site): se informado, o link só vale para ele (sem diferenciar maiúsculas).
+  function decodificar(payload, repoEsperado) {
     let o;
     try { o = JSON.parse(deB64Url(String(payload || ""))); } catch { return { ok: false, erro: "Link da equipe ilegível." }; }
     if (!o || o.v !== 1) return { ok: false, erro: "Versão do link da equipe não reconhecida." };
     if (typeof o.repo !== "string" || !RE_REPO.test(o.repo)) return { ok: false, erro: "Repositório do link da equipe inválido." };
+    if (repoEsperado !== undefined && (!repoEsperado || o.repo.toLowerCase() !== String(repoEsperado).toLowerCase()))
+      return { ok: false, erro: "Este link é de outro repositório e não vale para este painel." };
     if (typeof o.token !== "string" || !RE_TOKEN.test(o.token)) return { ok: false, erro: "Token do link da equipe inválido." };
     return { ok: true, repo: o.repo, token: o.token };
   }

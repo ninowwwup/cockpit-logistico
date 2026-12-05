@@ -2,6 +2,12 @@
 const PYODIDE = "https://cdn.jsdelivr.net/pyodide/v0.27.2/full/";
 let pronto = null;
 
+// Promessa rejeitada nunca fica em cache: se o CDN falhar uma vez, a próxima importação tenta de novo.
+function garantePronto() {
+  if (!pronto) pronto = iniciar().catch((e) => { pronto = null; throw e; });
+  return pronto;
+}
+
 async function iniciar() {
   importScripts(PYODIDE + "pyodide.js");
   const py = await loadPyodide({ indexURL: PYODIDE });
@@ -42,9 +48,10 @@ def rodar(dados, nome, ant=None, ext_ant=None, cub_json=None, sap_json=None):
             anterior, ext = None, None  # sem comparativo, mas a importação segue
     base, dash = cockpit.processar(bytes(dados), nome, REGRAS, anterior=anterior, ext_anterior=ext)
     txt = _json(dash)
-    csv = base.to_csv(index=False, sep=";", date_format="%d/%m/%Y %H:%M:%S")
-    anon, nome_anon = cockpit.anonimizar_bruta(
-        bytes(dados), nome, manter_transportadoras=set(REGRAS.get("transportadoras_excluidas", [])))
+    # base tratada local: a mesma que o pipeline publica (sem a coluna Destinatário)
+    csv = cockpit.base_para_publicar(base, REGRAS).to_csv(index=False, sep=";", date_format="%d/%m/%Y %H:%M:%S")
+    # ÚNICA anonimização (a mesma do pipeline, mesmos argumentos): lista branca de colunas + (CLIENTE)
+    anon, nome_anon = cockpit.anonimizar(bytes(dados), nome, REGRAS, "base")
     cub = None
     if cub_json:  # já há uma cubagem na tela: refaz o cruzamento com esta base principal
         try:
@@ -70,14 +77,13 @@ def rodar_sap(dados, nome, dash_json=None, tratada=None, sap_json=None):
             base = None
     ant = json.loads(str(sap_json)) if sap_json else None
     tipo, _tratada, sap = cockpit.processar_sap(bytes(dados), nome, REGRAS, cockpit.wms_para_sap(dash, base), ant)
-    anon, nome_anon = cockpit.anonimizar_sap(bytes(dados), nome, regras=REGRAS)
+    anon, nome_anon = cockpit.anonimizar(bytes(dados), nome, REGRAS, tipo)
     return tipo, _json(sap), anon, nome_anon
 
 def rodar_cubagem(dados, nome, dash_json=None):
     dash = json.loads(str(dash_json)) if dash_json else None
     cub, res = cockpit.processar_cubagem(bytes(dados), nome, REGRAS, dash)
-    anon, nome_anon = cockpit.anonimizar_cubagem(
-        bytes(dados), nome, REGRAS.get("cubagem", {}).get("colunas_a_esvaziar", ["Destinatário"]))
+    anon, nome_anon = cockpit.anonimizar(bytes(dados), nome, REGRAS, "cubagem")
     return _json(res), anon, nome_anon
 `);
   return py;
@@ -86,10 +92,12 @@ def rodar_cubagem(dados, nome, dash_json=None):
 // .xlsx precisa do openpyxl (pandas.read_excel): carregado sob demanda via micropip, só quando o arquivo é Excel
 let openpyxlPronto = null;
 function garanteOpenpyxl(py) {
-  openpyxlPronto ??= (async () => {
-    try { await py.loadPackage("micropip"); await py.pyimport("micropip").install("openpyxl"); }
-    catch (e) { await py.loadPackage("openpyxl"); }   // plano B: o pacote que já vem no Pyodide
-  })();
+  if (!openpyxlPronto) {
+    openpyxlPronto = (async () => {
+      try { await py.loadPackage("micropip"); await py.pyimport("micropip").install("openpyxl"); }
+      catch (e) { await py.loadPackage("openpyxl"); }   // plano B: o pacote que já vem no Pyodide
+    })().catch((e) => { openpyxlPronto = null; throw e; });
+  }
   return openpyxlPronto;
 }
 
@@ -109,8 +117,7 @@ self.onmessage = async (e) => {
   const t0 = performance.now();
   try {
     self.postMessage({ tipo: "passo", i: 0 });
-    pronto ??= iniciar();
-    const [py, pub] = await Promise.all([pronto, basePublicada()]);
+    const [py, pub] = await Promise.all([garantePronto(), basePublicada()]);
     self.postMessage({ tipo: "passo", i: 1 });
     const cab = new Uint8Array(e.data.buf, 0, 2);
     if (/\.xlsx?$/i.test(e.data.nome) || (cab[0] === 0x50 && cab[1] === 0x4b)) await garanteOpenpyxl(py);

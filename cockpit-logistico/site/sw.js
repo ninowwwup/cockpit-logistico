@@ -2,6 +2,8 @@
    - Interface (HTML/CSS/JS/ícones): disponível offline, atualizada em segundo plano.
    - Dados (data/*.json): sempre tenta a rede primeiro; sem conexão, usa a última base salva no aparelho.
    - Python no navegador (Pyodide) e API do GitHub: nunca passam pelo cache. */
+// VERSAO = hash do código (site, pipeline, regras), carimbado por processar.py: publicar dados NÃO muda a versão,
+// então uma base nova não dispara "Nova versão do painel". Sem carimbo (site aberto direto da pasta) fica "dev".
 const VERSAO = "__VERSAO__";
 const CACHE_APP = `cockpit-app-${VERSAO}`;
 const CACHE_DADOS = "cockpit-dados";
@@ -9,7 +11,7 @@ const CACHE_FONTES = "cockpit-fontes";
 
 const APP = [
   "./", "index.html", "manifest.webmanifest",
-  "assets/app.css", "assets/app.js", "assets/equipe.js",
+  `assets/app.css?v=${VERSAO}`, `assets/app.js?v=${VERSAO}`, `assets/equipe.js?v=${VERSAO}`,
   "icons/logo.svg", "icons/favicon.svg", "icons/favicon-32.png",
   "icons/icon-192.png", "icons/icon-512.png", "icons/apple-touch-icon.png",
 ];
@@ -56,7 +58,8 @@ async function redePrimeiro(req, cacheNome, timeoutMs) {
 async function cacheDepoisRede(req, cacheNome) {
   const cache = await caches.open(cacheNome);
   const salvo = await cache.match(req, { ignoreSearch: true });
-  const rede = fetch(req).then((r) => { if (r.ok) cache.put(req, r.clone()); return r; }).catch(() => null);
+  // revalida de verdade (sem servir a cópia velha do cache HTTP do navegador)
+  const rede = fetch(req, { cache: "no-cache" }).then((r) => { if (r.ok) cache.put(req, r.clone()); return r; }).catch(() => null);
   return salvo || (await rede) || Response.error();
 }
 

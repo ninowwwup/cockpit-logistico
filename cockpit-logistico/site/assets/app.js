@@ -996,7 +996,7 @@ function renderPivots(cont, modo) {
     const p = dadosPivot(c, modo);
     const maxCel = Math.max(1, ...p.linhas.flatMap((l) => l.v));
     const heat = (v) => (v ? `style="background: rgba(var(--heat), ${(0.06 + 0.32 * (v / maxCel)).toFixed(3)})"` : "");
-    const th = (s, i) => p.etapas ? `<th class="th-wms"><small>etapa ${p.etapas[i]}</small>${esc(s)}</th>` : `<th>${s}</th>`;
+    const th = (s, i) => p.etapas ? `<th class="th-wms"><small>etapa ${p.etapas[i]}</small>${esc(s)}</th>` : `<th>${esc(s)}</th>`;
     return `<section class="pivot" data-canal="${c}" data-modo="${modo}">
       <div class="pivot-titulo"><h2>${c}<span class="total">${fmt(p.total)} em aberto</span></h2>
         <div style="display:flex;gap:6px">
@@ -1027,6 +1027,7 @@ async function copiaTabela(canal, modo) {
 }
 // copia uma matriz (1ª linha = cabeçalho, última = total) como TSV + HTML; sem permissão, baixa em CSV
 async function copiaMatriz(todas, legendaTab, msgOk, nomeCsv) {
+  todas = todas.map((r) => r.map(celulaSegura));      // colar no Excel também executaria fórmula
   const tsv = todas.map((r) => r.join("\t")).join("\r\n");
   const html = `<table><caption>${esc(legendaTab)}</caption>${todas.map((r, i) =>
     `<tr>${r.map((c, j) => (i === 0 || i === todas.length - 1 ? `<th>${esc(c)}</th>` : j ? `<td>${esc(c)}</td>` : `<td>${esc(c)}</td>`)).join("")}</tr>`).join("")}</table>`;
@@ -1303,7 +1304,7 @@ function renderPedidos() {
   const wmsL = [...new Set(filtra(T.pedidos).map((p) => p["Status WMS"]).filter(Boolean))].sort();
   $("#ped-wms").innerHTML = `<option value="TODOS">${S.ped.corte ? "Todos com corte" : "Qualquer status WMS"}</option>` + wmsL.map((w) => `<option ${w === S.ped.wms ? "selected" : ""}>${esc(w)}</option>`).join("");
   $("#ped-transp").innerHTML = `<option value="TODOS">Todas as transportadoras</option>` + transps.map((t) => `<option ${t === S.ped.transp ? "selected" : ""}>${esc(t)}</option>`).join("");
-  $("#ped-status").innerHTML = `<option value="TODOS">Todas as etapas</option>` + st.map((s) => `<option ${s === S.ped.status ? "selected" : ""}>${s}</option>`).join("");
+  $("#ped-status").innerHTML = `<option value="TODOS">Todas as etapas</option>` + st.map((s) => `<option ${s === S.ped.status ? "selected" : ""}>${esc(s)}</option>`).join("");
   const sits = ["Atrasado", "Em risco", "No prazo", "Faturado no prazo", "Faturado fora do prazo"];
   $("#ped-prazo").innerHTML = `<option value="TODOS">Qualquer prazo</option>` + sits.map((r) => `<option ${r === S.ped.prazo ? "selected" : ""}>${r}</option>`).join("");
   const comMud = !!S.dash.comparativo;
@@ -1733,7 +1734,7 @@ function abrePedido(p) {
       let cmp = "";
       if (m && m.mediana != null) {
         const acima = m.p90 != null && parado > m.p90;
-        cmp = ` · o normal no ${NOME_CANAL[p.Canal] || p.Canal} é <b>${fmtHoras(m.mediana)}</b>${acima ? ` <span class="alerta">(acima de 90% dos pedidos: ${fmtHoras(m.p90)})</span>` : parado > m.mediana ? " (acima da mediana)" : ""}`;
+        cmp = ` · o normal no ${esc(NOME_CANAL[p.Canal] || p.Canal)} é <b>${fmtHoras(m.mediana)}</b>${acima ? ` <span class="alerta">(acima de 90% dos pedidos: ${fmtHoras(m.p90)})</span>` : parado > m.mediana ? " (acima da mediana)" : ""}`;
       }
       return `<li class="aqui"><span class="pt"></span><span class="nome">${nome}</span><span class="quando">aguardando</span>
         <div class="det">Parado aqui há <b>${fmtHoras(parado)}</b>${cmp}</div></li>`;
@@ -1776,8 +1777,15 @@ $("#ped-csv").onclick = () => {
   const linhas = l.map((p) => [...S.dash.pedidos_abertos.cols.map((c) => p[c] ?? ""), nf1.format(p.idade), nf1.format(p.parado)]);
   baixaCsv([cols, ...linhas], `pedidos_em_aberto_${T.hoje}.csv`);
 };
+// Célula de planilha segura: texto que começa com = + - @ (ou TAB/CR) viraria fórmula no Excel; recebe ' na frente.
+// Número de verdade (ex.: -3,5) não é tocado.
+const NUM_PURO = /^[-+]?\d+([.,]\d+)*$/;
+function celulaSegura(v) {
+  const s = String(v ?? "");
+  return /^[=+\-@\t\r]/.test(s) && !NUM_PURO.test(s) ? `'${s}` : s;
+}
 function baixaCsv(matriz, nome) {
-  const txt = "﻿" + matriz.map((r) => r.map((v) => { const s = String(v); return /[;"\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; }).join(";")).join("\r\n");
+  const txt = "﻿" + matriz.map((r) => r.map((v) => { const s = celulaSegura(v); return /[;"\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; }).join(";")).join("\r\n");
   baixa(new Blob([txt], { type: "text/csv;charset=utf-8" }), nome);
 }
 
@@ -1849,7 +1857,21 @@ function render() {
   if (locais.length) $("#faixa-local-texto").textContent = ` Você está vendo ${locais.join(" e ")}. Ainda não ${locais.length > 1 ? "estão publicadas" : "está publicada"} para o time.`;
   atualizaSeloCub();
   atualizaSeloSap();
+  avisosPipeline();
   $("#rodape").innerHTML = `Base: ${esc(S.dash.meta.arquivo)} · período (data de referência) ${fmtDataHora(S.dash.meta.periodo_base.inicio)} a ${fmtDataHora(S.dash.meta.periodo_base.fim)} · ${fmt(S.dash.qualidade.linhas_tratadas)} pedidos tratados · regras ${S.dash.meta.versao_regras} · pipeline v${S.dash.meta.versao_pipeline}`;
+}
+// Avisos do pipeline gravados em meta do painel publicado: base parcial recebida (a anterior foi mantida) e arquivos rejeitados
+function avisosPipeline() {
+  const m = (S.origem === "publicado" && S.dash && S.dash.meta) || {};
+  const partes = [];
+  const bp = m.base_parcial;
+  if (bp) partes.push(`Base parcial recebida às ${String(bp.recebida_em || "").slice(11, 16)} (${fmt(bp.linhas)} linhas) — mantida a base anterior`);
+  const rej = m.rejeitados || [];
+  if (rej.length) partes.push(`${fmt(rej.length)} arquivo${rej.length > 1 ? "s" : ""} rejeitado${rej.length > 1 ? "s" : ""}: ${rej[rej.length - 1].motivo || "motivo não informado"}`);
+  const f = $("#faixa-pipeline");
+  f.hidden = !partes.length;
+  $("#faixa-pipeline-texto").textContent = partes.join(" · ");
+  f.title = bp ? String(bp.motivo || "") : "";
 }
 let tResize;
 addEventListener("resize", () => { clearTimeout(tResize); tResize = setTimeout(render, 150); });
@@ -1872,9 +1894,18 @@ document.querySelector('meta[name="theme-color"]').content = document.documentEl
 let tToast;
 function toast(msg, acao) {
   const t = $("#toast");
-  t.innerHTML = `<span>${msg}</span>${acao ? `<button>${acao.rot}</button>` : ""}`;
+  // textContent: nome de arquivo, exceção do Python e mensagem do robô NUNCA viram HTML
+  t.replaceChildren();
+  const sp = document.createElement("span");
+  sp.textContent = String(msg ?? "");
+  t.append(sp);
+  if (acao) {
+    const b = document.createElement("button");
+    b.textContent = String(acao.rot ?? "");
+    b.onclick = () => { t.hidden = true; acao.fn(); };
+    t.append(b);
+  }
   t.hidden = false;
-  if (acao) t.querySelector("button").onclick = () => { t.hidden = true; acao.fn(); };
   clearTimeout(tToast); tToast = setTimeout(() => (t.hidden = true), acao ? 20000 : 4500);
 }
 
@@ -1954,11 +1985,15 @@ addEventListener("drop", (e) => { e.preventDefault(); arrasto = 0; $("#soltar").
 $("#btn-voltar").onclick = () => carregaPublicado();
 
 // ============================================================ PUBLICAÇÃO (GitHub Contents API)
-function repoPadrao() {
-  try { const s = localStorage.getItem("cockpit-repo"); if (s) return s; } catch {}
+// repositório que serve ESTE site (https://dono.github.io/repo/ -> dono/repo); vazio fora do GitHub Pages
+function repoDaOrigem() {
   const m = location.hostname.match(/^([^.]+)\.github\.io$/);
   if (m) { const seg = location.pathname.split("/").filter(Boolean)[0]; return `${m[1]}/${seg || `${m[1]}.github.io`}`; }
   return "";
+}
+function repoPadrao() {
+  try { const s = localStorage.getItem("cockpit-repo"); if (s) return s; } catch {}
+  return repoDaOrigem();
 }
 function envios() {
   const l = [];
@@ -2001,8 +2036,11 @@ async function aplicaLinkEquipe() {
   const { payload, resto } = CockpitEquipe.extrairDoHash(location.hash);
   if (payload == null) return;
   history.replaceState(null, "", location.pathname + location.search + resto);   // some da barra de endereço na hora
-  const cfg = CockpitEquipe.decodificar(payload);
-  if (!cfg.ok || !(await validaTokenRepo(cfg.repo, cfg.token))) return toast("Link da equipe inválido ou expirado — peça um novo link");
+  // o link só vale para o repositório que serve este site: um link de outro repositório é ignorado (o token
+  // nunca é gravado nem testado contra um repositório que não seja o deste painel)
+  const cfg = CockpitEquipe.decodificar(payload, repoDaOrigem());
+  if (!cfg.ok) return toast(cfg.erro || "Link da equipe inválido — peça um novo link");
+  if (!(await validaTokenRepo(cfg.repo, cfg.token))) return toast("Link da equipe inválido ou expirado — peça um novo link");
   guardarToken(cfg.repo, cfg.token);
   atualizaPubConfig();
   toast("Este notebook está configurado para publicar para o time ✓");
@@ -2040,7 +2078,7 @@ $("#pub-remover").onclick = () => {
 async function enviaAoGitHub(repo, token, { bytes, nome, msg }) {
   const gz = await new Response(new Blob([bytes]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer();
   const b64 = b64DeBuffer(gz);
-  const caminho = `data/entrada/${nome.replace(/[^\w.\-]/g, "_")}.gz`;
+  const caminho = `data/entrada/${nomeSeguro(nome)}.gz`;
   const api = `https://api.github.com/repos/${repo}/contents/${caminho}`;
   const h = ghH(token);
   let sha;
@@ -2076,6 +2114,8 @@ $("#form-publicar").addEventListener("submit", async (e) => {
     $("#pub-erro").textContent = err.message; $("#pub-erro").hidden = false;
   } finally { btn.disabled = false; btn.textContent = "Enviar base"; }
 });
+// nome do arquivo como ele fica no repositório (e, depois, em meta.arquivo do painel): usado no envio e na conferência
+const nomeSeguro = (n) => String(n).replace(/[^\w.\-]/g, "_");
 function b64DeBuffer(buf) {
   const b = new Uint8Array(buf); let s = "";
   for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000));
@@ -2106,7 +2146,7 @@ function aguardaPublicacao(repo, extMain, extCub, sapNomes = []) {
     const d = extMain ? await carregaPublicado(true) : null;
     const c = extCub ? await buscaCubagem() : null;
     const s = sapNomes.length ? await buscaSap() : null;
-    const sapOk = !sapNomes.length || (s && sapNomes.every((nm) => [s.meta.zsd042 && s.meta.zsd042.arquivo, s.meta.vl06o && s.meta.vl06o.arquivo].includes(nm)));
+    const sapOk = !sapNomes.length || (s && sapNomes.map(nomeSeguro).every((nm) => [s.meta.zsd042 && s.meta.zsd042.arquivo, s.meta.vl06o && s.meta.vl06o.arquivo].includes(nm)));
     if ((!extMain || (d && d.meta.data_extracao >= extMain)) && (!extCub || (c && c.meta.data_extracao >= extCub)) && sapOk) {
       clearInterval(tPub);
       avisoPublicacao("ok", "Painel do time atualizado ✓", { rot: "Ver versão publicada", fn: () => { $("#faixa-publicado").hidden = true; carregaPublicado(); } });
@@ -2210,7 +2250,7 @@ function sapxRender() {
     h.push(`<div class="passos">${chips.join("")}</div>`);
     if (meu) {
       h.push(`<div>${esc(SAPX_ESTADO[e] || e)}${meu.mensagem ? `: ${esc(meu.mensagem)}` : ""}</div>`);
-      const tx = Object.entries(meu.transacoes || {}).map(([k, v]) => `${k}: ${esc(SAPX_ESTADO[v.estado] || v.estado || "–")}${v.linhas != null ? ` · ${fmt(v.linhas)} linhas` : ""}${v.arquivo ? ` · ${esc(v.arquivo)}` : ""}`);
+      const tx = Object.entries(meu.transacoes || {}).map(([k, v]) => `${esc(k)}: ${esc(SAPX_ESTADO[v.estado] || v.estado || "–")}${v.linhas != null ? ` · ${fmt(v.linhas)} linhas` : ""}${v.arquivo ? ` · ${esc(v.arquivo)}` : ""}`);
       if (tx.length) h.push(`<div class="nota">${tx.join("<br>")}</div>`);
     } else if (!p.expirou) h.push(`<div class="nota">Aguardando o robô pegar o pedido (consulta a cada ${c.consulta_segundos} s, por até ${c.consulta_max_minutos} min).</div>`);
     if (p.expirou) h.push(`<div class="robo aviso-robo">O robô não respondeu em ${c.consulta_max_minutos} min. O pedido continua registrado; confira o computador do robô.</div>`);
@@ -2274,8 +2314,9 @@ $("#form-sap").addEventListener("submit", async (e) => {
   if (!Object.keys(transacoes).length) { erro.textContent = "Marque ao menos uma transação (ZSD042 ou VL06O)."; erro.hidden = false; return; }
   btn.disabled = true; btn.textContent = "Enviando…";
   try {
-    lsSet("cockpit-repo", repo);
-    if ($("#sapx-lembrar").checked) guardarToken(repo, token); else lsDel("cockpit-token");
+    // "lembrar" desmarcado = só não grava este token; o token da equipe (link) já guardado NÃO é apagado aqui
+    // (para removê-lo existe "Remover a configuração deste notebook")
+    if ($("#sapx-lembrar").checked) guardarToken(repo, token);
     SAPX.token = token;
     const corpo = await gravaPedidoSap(repo, token, transacoes);
     SAPX.pedido = { id: corpo.id, solicitado_em: corpo.solicitado_em, transacoes, repo, expirou: false };
@@ -2352,7 +2393,10 @@ addEventListener("appinstalled", () => { $("#btn-instalar").hidden = true; toast
 // service worker: funciona offline e avisa quando há versão nova do painel
 if ("serviceWorker" in navigator && window.isSecureContext) {
   navigator.serviceWorker.register("sw.js").then((reg) => {
-    const avisar = (w) => toast("Nova versão do painel disponível.", { rot: "Atualizar", fn: () => w.postMessage("atualizar") });
+    const avisar = (w) => toast("Nova versão do painel disponível.", { rot: "Atualizar", fn: () => {
+      if (temLocal() && !confirm("Há uma base importada que ainda não foi publicada. Atualizar o painel vai descartá-la. Atualizar mesmo assim?")) return;
+      w.postMessage("atualizar");
+    } });
     if (reg.waiting && navigator.serviceWorker.controller) avisar(reg.waiting);
     reg.addEventListener("updatefound", () => {
       const w = reg.installing;
@@ -2360,8 +2404,19 @@ if ("serviceWorker" in navigator && window.isSecureContext) {
     });
     setInterval(() => reg.update().catch(() => {}), 30 * 60 * 1000);
   }).catch(() => {});
+  // recarregar descarta o que foi importado e ainda não publicado: nesse caso pergunta, nunca recarrega sozinho
+  const temLocal = () => S.origem === "local" || !!S.cubLocal || S.sapLocal.length > 0;
+  const haviaControlador = !!navigator.serviceWorker.controller;   // 1ª instalação (claim) não é atualização
   let recarregou = false;
-  navigator.serviceWorker.addEventListener("controllerchange", () => { if (!recarregou) { recarregou = true; location.reload(); } });
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (recarregou || !haviaControlador) return;
+    if (temLocal()) {
+      toast("Painel atualizado. Recarregue quando terminar de publicar a base importada (senão ela se perde).",
+        { rot: "Recarregar agora", fn: () => { recarregou = true; location.reload(); } });
+      return;
+    }
+    recarregou = true; location.reload();
+  });
 }
 
 // ============================================================ início
