@@ -40,6 +40,14 @@ const fmtDataHora = (iso) => { if (!iso) return "–"; const p = partesBR(dtBR(i
 const fmtDiaCurto = (ymd) => { const [a, m, d] = ymd.split("-"); return `${pad(+d)}/${MES[+m - 1]}`; };
 const fmtDiaLongo = (ymd) => { const [a, m, d] = ymd.split("-"); return `${d}/${m}/${a}`; };
 const fmtDataHoraCompleta = (iso) => { if (!iso) return ""; const p = partesBR(dtBR(iso)); return `${pad(p.d)}/${pad(p.m + 1)}/${p.a} ${pad(p.h)}:${pad(p.mi)}`; };
+// Data de referência por canal (E-commerce: Emitido em, só data, conta de 00:00 · Lojas/Garantia: Cadastrada em)
+const REF = "Data referência";
+const refDe = (p) => p[REF] || p["Cadastrada em"];
+const ehCadastro = (canal) => (((S.dash && S.dash.regras.data_referencia_por_canal) || {})[canal] || "Cadastrada em") === "Cadastrada em";
+const ROT_REF = "Data de referência (E-com: emissão · Lojas/Garantia: cadastro)";
+const DICA_REF = "E-commerce conta da data de emissão (\"Emitido em\"), que não tem hora: idade, prazo e aging partem de 00:00 daquele dia. Lojas e Garantia contam do cadastro (data e hora). Se o pedido de E-commerce vem sem \"Emitido em\", usa o cadastro.";
+const dicaRefCanal = (canal) => (ehCadastro(canal) ? "da data e hora de cadastro" : "de 00:00 do dia da emissão (\"Emitido em\" não tem hora)");
+const fmtRef = (iso) => (iso && String(iso).endsWith("T00:00:00") ? `${fmtDataHora(iso).slice(0, 5)}` : fmtDataHora(iso));
 const fmtDiaISO = (iso) => (iso ? fmtDiaLongo(String(iso).slice(0, 10)) : "");
 const chaveDoc = (s) => String(s ?? "").trim().replace(/\.0+$/, "").replace(/^0+/, "");   // Remessa SAP = Pedido de Venda do WMS
 const fmtHoras = (h) => {
@@ -81,7 +89,7 @@ function prazoPill(p) {
     det = h >= 0 ? ` · vence em ${fmtHoras(h)}` : ` · há ${fmtHoras(-h)}`;
   }
   const curto = { "Faturado no prazo": "No prazo", "Faturado fora do prazo": "Fora do prazo", "Sem data de faturamento": "Sem data" }[s] || s;
-  return `<span class="pill" title="${esc(s)} · prazo de ${p["Prazo (h)"] ?? "–"}h do cadastro ao faturamento"><i style="background:${SIT_COR[s]}"></i>${esc(curto)}${det}</span>`;
+  return `<span class="pill" title="${esc(s)} · prazo de ${p["Prazo (h)"] ?? "–"}h contado ${dicaRefCanal(p.Canal)} até o faturamento"><i style="background:${SIT_COR[s]}"></i>${esc(curto)}${det}</span>`;
 }
 
 // mudança entre a base anterior e a atual (classes em ordem de leitura)
@@ -95,7 +103,7 @@ const MUD = [
   ["Voltou de etapa", "var(--warning)", "regrediram de etapa no WMS"],
   ["Cancelado", "var(--axis)", "cancelados no período"],
   ["Concluído", "var(--axis)", "já expedidos ou cancelados antes"],
-  ["Saiu da janela", "var(--axis)", "cadastrados antes do início da base nova"],
+  ["Saiu da janela", "var(--axis)", "com data de referência antes do início da base nova"],
   ["Não encontrado", "var(--warning)", "estavam na anterior e sumiram"],
 ];
 const MUD_COR = Object.fromEntries(MUD.map(([k, c]) => [k, c]));
@@ -135,9 +143,9 @@ function prepara(dash) {
   };
   const ref = dtBR(dash.meta.data_extracao).getTime();
   for (const p of [...T.pedidos, ...T.transf]) {
-    p.idade = (ref - dtBR(p["Cadastrada em"]).getTime()) / 3600e3;
-    const ult = ["Expedido em", "Faturado em", "Conferido em", "Separado em", "Onda Gerada em", "Cadastrada em"].find((c) => p[c]);
-    p.parado = (ref - dtBR(p[ult]).getTime()) / 3600e3;
+    p.idade = (ref - dtBR(refDe(p)).getTime()) / 3600e3;
+    const ult = ["Expedido em", "Faturado em", "Conferido em", "Separado em", "Onda Gerada em"].find((c) => p[c]);
+    p.parado = (ref - dtBR(ult ? p[ult] : refDe(p)).getTime()) / 3600e3;
     p.limite = p["Limite prazo"] ? (dtBR(p["Limite prazo"]).getTime() - ref) / 3600e3 : null;
   }
   const p = partesBR(dtBR(dash.meta.data_extracao));
@@ -609,7 +617,7 @@ function renderTransicoes(c) {
     if (b.startsWith("7")) return "";
     return idx(b) > idx(a) ? "avanco" : "volta";
   };
-  const tip = (a, b, v) => a === NOVO ? `${fmt(v)} pedidos novos já estão em ${b}` : b === FORA ? `${fmt(v)} pedidos em ${a} não estão nesta base (cadastro antes do início da janela ou removidos)`
+  const tip = (a, b, v) => a === NOVO ? `${fmt(v)} pedidos novos já estão em ${b}` : b === FORA ? `${fmt(v)} pedidos em ${a} não estão nesta base (data de referência antes do início da janela ou removidos)`
     : a === b ? `${fmt(v)} pedidos continuam em ${a}` : `${fmt(v)} pedidos foram de ${a} para ${b}`;
   const totL = de.map((a) => para.reduce((s, b) => s + n(a, b), 0));
   const totC = para.map((b) => de.reduce((s, a) => s + n(a, b), 0));
@@ -694,11 +702,11 @@ const DONO_ETAPA = {
   "3": ["Conferência", "conferir e embalar o que já foi separado"],
   "4": ["Faturamento", "emitir as notas do que já foi conferido"],
 };
-const COL_ETAPA = { "1": "Cadastrada em", "2": "Onda Gerada em", "3": "Separado em", "4": "Conferido em" };
+const COL_ETAPA = { "1": REF, "2": "Onda Gerada em", "3": "Separado em", "4": "Conferido em" };
 // Previsão: o pedido sai da etapa em que está e leva o tempo típico (p75 dos faturados recentes do canal) até faturar.
 function preve(p, ref) {
   const e = String(p["Status Cockpit"]).slice(0, 1);
-  const ts = p[COL_ETAPA[e]] || p["Cadastrada em"];
+  const ts = p[COL_ETAPA[e]] || refDe(p);
   const m = T.ateFat.find((r) => r.Canal === p.Canal && String(r.etapa) === e);
   if (!ts || !m || !p["Limite prazo"]) return null;
   const fim = dtBR(ts).getTime() + m.p75 * 3600e3;
@@ -739,11 +747,11 @@ function textoPlano(d) {
   const tend = d.s7 != null && d.s7a != null ? ` (${d.s7 >= d.s7a ? "▲" : "▼"} ${nf1.format(Math.abs(d.s7 - d.s7a) * 100)} p.p. vs. semana anterior)` : "";
   linhas.push({ t: "Situação", x: `${fmt(d.peds.length)} pedidos ainda não faturados; ${fmt(d.atras.length)} já passaram do prazo de ${d.prazo}h. Faturado no prazo nos últimos 7 dias: ${pct(d.s7)}${tend}.` });
   const tot = T.ateFat.find((r) => r.Canal === d.canal && String(r.etapa) === "1");
-  const lt = (S.dash.leadtime || []).filter((l) => l.chave === d.canal && ["Cadastro → Onda", "Onda → Separado", "Separado → Conferido", "Conferido → Faturado"].includes(l.etapa) && l.mediana != null);
+  const lt = (S.dash.leadtime || []).filter((l) => l.chave === d.canal && ["Referência → Onda", "Onda → Separado", "Separado → Conferido", "Conferido → Faturado"].includes(l.etapa) && l.mediana != null);
   if (tot && lt.length) {
     const soma4 = lt.reduce((a, l) => a + l.mediana, 0), maior = [...lt].sort((a, b) => b.mediana - a.mediana)[0];
     const cabe = tot.p50 <= d.prazo;
-    linhas.push({ t: "Diagnóstico", x: `Nos últimos 14 dias, metade dos pedidos levou até ${fmtHoras(tot.p50)} do cadastro ao faturamento e 1 em cada 4 passou de ${fmtHoras(tot.p75)} (prazo: ${d.prazo}h). ${cabe ? "O processo comporta o prazo; os atrasos vêm da cauda de pedidos que ficam parados." : "O fluxo típico já é maior que o prazo: sem mudar o processo, o canal não chega ao SLA só com mutirão."} O maior tempo está em ${maior.etapa} (mediana ${fmtHoras(maior.mediana)}, ${nf1.format((maior.mediana / soma4) * 100)}% do caminho): é a etapa onde ganhar tempo mais aproxima o canal do prazo.` });
+    linhas.push({ t: "Diagnóstico", x: `Nos últimos 14 dias, metade dos pedidos levou até ${fmtHoras(tot.p50)} da data de referência ao faturamento e 1 em cada 4 passou de ${fmtHoras(tot.p75)} (prazo: ${d.prazo}h). ${cabe ? "O processo comporta o prazo; os atrasos vêm da cauda de pedidos que ficam parados." : "O fluxo típico já é maior que o prazo: sem mudar o processo, o canal não chega ao SLA só com mutirão."} O maior tempo está em ${maior.etapa} (mediana ${fmtHoras(maior.mediana)}, ${nf1.format((maior.mediana / soma4) * 100)}% do caminho): é a etapa onde ganhar tempo mais aproxima o canal do prazo.` });
   }
   if (d.vaiEstourar.length) linhas.push({ p: 1, t: "Salvar o SLA de hoje", x: `${fmt(d.vaiEstourar.length)} pedidos ainda estão no prazo, mas pelo ritmo histórico do canal vão estourar. São eles que movem o indicador: priorizar a fila abaixo, começando pelos de menor folga.${d.vence12.length ? ` ${fmt(d.vence12.length)} vencem nas próximas 12h.` : ""}` });
   if (d.cortes.length) {
@@ -772,7 +780,7 @@ function renderPlano() {
       ${d.fila.map((p, i) => `<tr class="clicavel" data-pf="${c}|${i}" tabindex="0"><td>${esc(p["Pedido de Venda"])}</td><td>${esc(ROT_CURTO[p["Status Cockpit"]] || p["Status Cockpit"])} · ${esc(p["Status WMS"])}</td>
         <td class="num">${fmtHoras(Math.max(p.limite, 0))}</td><td class="num"><span class="alerta">${fmtHoras(-p._prev.folga)} depois do prazo</span></td></tr>`).join("")}</tbody></table></div>` : "";
     return `<article class="plano-card" style="--cor:${CORES_CANAL[c]}">
-      <header><h3>${esc(NOME_CANAL[c] || c)} <small>prazo ${d.prazo}h do cadastro ao faturamento</small></h3>
+      <header><h3>${esc(NOME_CANAL[c] || c)} <small title="${esc(DICA_REF)}">prazo ${d.prazo}h ${ehCadastro(c) ? "do cadastro" : "da emissão (00:00)"} ao faturamento</small></h3>
         <div style="display:flex;gap:6px"><button class="btn" data-plano="${c}">Copiar plano</button>${d.cortes.length ? `<button class="btn" data-cortes="${c}">Ver ${fmt(d.cortes.length)} cortes</button>` : ""}</div></header>
       <ol class="plano-itens">${itens.map((l) => `<li class="${l.p ? "p" + l.p : "sit"}"><b>${l.p ? `Prioridade ${l.p} · ` : ""}${esc(l.t)}</b><span>${esc(l.x)}</span></li>`).join("")}</ol>
       ${fila ? `<h4>Fila para salvar o prazo (os ${d.fila.length} de menor folga)</h4>${fila}` : ""}
@@ -822,12 +830,12 @@ function renderPivots(cont, modo) {
           <button class="btn" data-png="${c}" aria-label="Baixar imagem de ${c}">PNG</button>
         </div></div>
       ${p.linhas.length ? `<div class="tabela-wrap"><table>
-        <thead><tr><th>${cab}</th>${p.st.map(th).join("")}<th>Total Geral</th></tr></thead>
+        <thead><tr><th title="${esc(DICA_REF)}">${cab}</th>${p.st.map(th).join("")}<th>Total Geral</th></tr></thead>
         <tbody>${p.linhas.map((l) => `<tr><td>${fmtDiaCurto(l.d)}</td>${l.v.map((v) => `<td class="cel" ${heat(v)}>${v ? fmt(v) : ""}</td>`).join("")}<td class="tot">${fmt(l.v.reduce((a, b) => a + b, 0))}</td></tr>`).join("")}
         <tr class="tot"><td>Total Geral</td>${p.totCol.map((v) => `<td>${fmt(v)}</td>`).join("")}<td>${fmt(p.total)}</td></tr></tbody>
       </table></div>` : `<div class="vazio">Nenhum pedido em aberto neste canal.</div>`}
       ${modo === "cockpit" ? sapLinhaPivot(c) : ""}
-      <div class="pivot-rodape">Depósitos: ${p.deps.join(", ") || "–"} · data = ${S.dash.regras.coluna_data_acompanhamento || "Cadastrada em"} · base extraída em ${fmtDataHora(S.dash.meta.data_extracao)}</div>
+      <div class="pivot-rodape">Depósitos: ${p.deps.join(", ") || "–"} · <span title="${esc(DICA_REF)}">data de referência = ${ehCadastro(c) ? "Cadastrada em" : "Emitido em (sem hora, conta de 00:00)"}</span> · base extraída em ${fmtDataHora(S.dash.meta.data_extracao)}</div>
     </section>`;
   }).join("");
 }
@@ -1093,7 +1101,7 @@ $("#t-cub").addEventListener("keydown", (e) => { const tr = e.target.closest("tr
 const COLS_PED = [
   ["Pedido de Venda", "Pedido"], ["Nota Fiscal", "NF"], ["Canal", "Canal"], ["Depósito", "Dep."],
   ["Status WMS", "Status WMS"], ["Status Cockpit", "Etapa"], ["Transportadora", "Transportadora"],
-  ["Onda", "Onda"], ["Carga", "Carga"], ["Qtde Volume", "Vol."], ["Cadastrada em", "Cadastro"],
+  ["Onda", "Onda"], ["Carga", "Carga"], ["Qtde Volume", "Vol."], [REF, "Data ref."],
   ["limite", "Prazo"], ["idade", "Idade"], ["parado", "Sem movimento"],
 ];
 function pedidosFiltrados() {
@@ -1131,13 +1139,13 @@ function renderPedidos() {
   const l = pedidosFiltrados(), porPag = 100, pags = Math.max(1, Math.ceil(l.length / porPag));
   S.ped.pag = Math.min(S.ped.pag, pags - 1);
   const pg = l.slice(S.ped.pag * porPag, (S.ped.pag + 1) * porPag);
-  $("#ped-sub").innerHTML = `${fmt(l.length)} pedidos · idade calculada até a extração (${fmtDataHora(S.dash.meta.data_extracao)})${sapPendentesTexto(S.filtros.canal)}`;
+  $("#ped-sub").innerHTML = `${fmt(l.length)} pedidos · idade calculada até a extração (${fmtDataHora(S.dash.meta.data_extracao)}) a partir da <span title="${esc(DICA_REF)}">${ROT_REF}</span>${sapPendentesTexto(S.filtros.canal)}`;
   const cel = (p, k) => {
     const v = p[k];
     if (k === "limite") return `<td>${prazoPill(p)}</td>`;
     if (k === "Mudança") return `<td>${mudPill(p)}</td>`;
     if (k === "idade" || k === "parado") return `<td class="num">${fmtHoras(v)}</td>`;
-    if (k === "Cadastrada em") return `<td>${fmtDataHora(v)}</td>`;
+    if (k === REF) return `<td title="${esc(`${p.Canal === "E-COMMERCE" || !ehCadastro(p.Canal) ? "Emitido em (sem hora)" : "Cadastrada em"}${p["Cadastrada em"] ? ` · cadastro ${fmtDataHoraCompleta(p["Cadastrada em"])}` : ""}`)}">${fmtRef(refDe(p))}</td>`;
     if (k === "Canal") return `<td><span class="pill"><i style="background:${CORES_CANAL[v]}"></i>${NOME_CANAL[v] || v}</span></td>`;
     if (k === "Qtde Volume") return `<td class="num">${fmt(v)}</td>`;
     if (k === "Transportadora" || k === "Status Cockpit") return `<td class="corta" title="${esc(v ?? "")}">${esc(v ?? "")}</td>`;
@@ -1154,7 +1162,7 @@ function renderPedidos() {
     return;
   }
   $("#t-pedidos").innerHTML = `<div class="tabela-wrap" style="max-height:620px"><table class="t"><thead><tr>${colsPed.map(([k, r]) =>
-    `<th data-ord="${k}" class="${["Qtde Volume", "idade", "parado"].includes(k) ? "num" : ""}">${r}${S.ped.ord === k ? (S.ped.dir > 0 ? " ▲" : " ▼") : ""}</th>`).join("")}</tr></thead>
+    `<th data-ord="${k}" ${k === REF ? `title="${esc(ROT_REF + ". " + DICA_REF)}"` : ""} class="${["Qtde Volume", "idade", "parado"].includes(k) ? "num" : ""}">${r}${S.ped.ord === k ? (S.ped.dir > 0 ? " ▲" : " ▼") : ""}</th>`).join("")}</tr></thead>
     <tbody>${pg.map((p, i) => `<tr class="clicavel" tabindex="0" data-i="${i}" aria-label="Ver detalhe do pedido ${esc(p["Pedido de Venda"])}">${colsPed.map(([k]) => cel(p, k)).join("")}</tr>`).join("") || `<tr><td colspan="${colsPed.length}" class="vazio">Nenhum pedido encontrado</td></tr>`}</tbody></table></div>
     <div class="pag"><span>Página ${S.ped.pag + 1} de ${pags}</span><div><button class="btn" data-p="-1" ${S.ped.pag === 0 ? "disabled" : ""}>Anterior</button><button class="btn" data-p="1" ${S.ped.pag >= pags - 1 ? "disabled" : ""}>Próxima</button></div></div>`;
 }
@@ -1231,9 +1239,8 @@ const filtraTf = (arr) => arr.filter((r) =>
   (S.filtros.centro === "TODOS" || r.Centro === S.filtros.centro) &&
   (S.filtros.deposito === "TODOS" || r["Depósito"] === S.filtros.deposito));
 const SM_COR = { C: "var(--good)", A: "var(--warning)", S: "var(--axis)" };
-const DICA_SAIDA = "A VL06O exportada hoje não traz a data efetiva da saída de mercadorias (a coluna 'Data SM' é a data planejada). Esta coluna é preenchida assim que o layout da VL06O incluir a data efetiva da SM.";
-const DICA_CRIADA = "Data de criação da remessa no SAP: vem da VL06O quando o layout a traz e, se não, da ZSD042 (pela Remessa).";
-const DICA_INC = "Incoterm da remessa: vem da VL06O quando o layout traz a coluna e, se não, da ZSD042 (pela Remessa).";
+const DICA_SAIDA = "Data da saída de mercadorias: é a 'Data SM' da VL06O quando o status da SM é C (concluído). Em A (aberto) a saída ainda não aconteceu; veja a Data SM (planejada).";
+const DICA_INC = "Incoterm da remessa, vindo da ZSD042 (pela Remessa).";
 
 // cruza cada transferência do WMS (Pedido de Venda) com a remessa do SAP: SM, data, destino, incoterm
 function cruzaTransfSap() {
@@ -1243,9 +1250,8 @@ function cruzaTransfSap() {
     const s = sd ? sd.tf.get(chaveDoc(t["Pedido de Venda"])) : null;
     t.sm = s ? (cod[s.SM] || "S") : null;
     t.smTxt = s ? s.SM : null;
-    t.dataSm = s ? s["Data SM"] : null; t.saida = s ? s["Saída Mercads."] : null; t.criada = s ? s["Criada em"] : null;
-    t.fonteCriada = s ? s["Fonte criação"] : null;
-    t.inc = s ? s.Incoterm : null; t.fob = !!(s && s.FOB); t.fonteInc = s ? s["Fonte incoterm"] : null;
+    t.dataSm = s ? s["Data SM"] : null; t.saida = s ? s["Saída Mercads."] : null;
+    t.inc = s ? s.Incoterm : null; t.fob = !!(s && s.FOB);
     t.centroVl = s ? s["Centro VL06O"] : null; t.depVl = s ? s["Depósito VL06O"] : null;
     t.destino = t.centroVl ? `${t.centroVl} / ${t.depVl ?? "–"}` : null;
   }
@@ -1254,7 +1260,7 @@ function cruzaTransfSap() {
 function renderTransf() {
   if (!S.dash.transferencias) { $("#t-tf").innerHTML = `<div class="vazio">Transferências não publicadas nesta base. Reprocesse com o pipeline atual.</div>`; $("#tf-kpis").innerHTML = ""; return; }
   cruzaTransfSap();
-  const vl = S.sap && S.sap.meta.vl06o, colsVl = (vl && vl.colunas) || {};
+  const vl = S.sap && S.sap.meta.vl06o;
   const st = S.dash.regras.status_no_acompanhamento;
   const todas = filtraTf(T.transf);
   const abertas = todas.filter((t) => st.includes(t["Status Cockpit"]));
@@ -1269,13 +1275,13 @@ function renderTransf() {
     ? kpi({ rotulo: "Concluídas × Pendentes", valor: `${fmt(nC)} × ${fmt(nA)}`, det: `saída de mercadorias concluída × aberta (não faturada) · ${fmt(nS)} sem VL06O${periodoVl}` })
     : kpi({ rotulo: "Concluídas × Pendentes", valor: "–", det: "VL06O ainda não importada: use Extração SAP ou Importar base" });
   const kFob = kpi({ rotulo: "Transferências FOB", valor: S.sap ? fmt(nFob) : "–", acao: "fob",
-    det: !S.sap ? "sem dados do SAP: importe a ZSD042 ou a VL06O" : colsVl.incoterm ? "Incoterm da VL06O · clique para ver a lista" : "Incoterm da ZSD042, pela Remessa (a VL06O não traz Incoterm) · clique para ver a lista" });
+    det: !S.sap ? "sem dados do SAP: importe a ZSD042 ou a VL06O" : "Incoterm da ZSD042, pela Remessa · clique para ver a lista" });
   $("#tf-kpis").innerHTML = [
     kpi({ rotulo: "Transferências em aberto", valor: fmt(abertas.length), hero: true, det: `${fmt(op.length)} ainda não faturadas · ${fmt(abertas.length - op.length)} faturadas aguardando coleta` }),
     kSm,
     kFob,
     kpi({ rotulo: "Expedidas hoje", valor: fmt(expHoje), det: `${fmt(exp.length)} expedidas na base` }),
-    kpi({ rotulo: "Mais antiga não faturada", valor: op.length ? fmtHoras(velha) : "–", det: "desde o cadastro" }),
+    kpi({ rotulo: "Mais antiga não faturada", valor: op.length ? fmtHoras(velha) : "–", det: "desde o cadastro (transferências não têm Emitido em)" }),
     kpi({ rotulo: "Total na base", valor: fmt(todas.length), det: (() => { const r = todas.filter((t) => t.Tipo === "Retirada pelo cliente").length;
       return r ? `${fmt(todas.length - r)} transferências · ${fmt(r)} retiradas pelo cliente` : "transportadora O PROPRIO"; })() }),
     kpi({ rotulo: "Volumes das transferências", valor: fmt(soma(todas, "Qtde Volume")), det: `soma da coluna Vol. · ${fmt(soma(abertas, "Qtde Volume"))} em aberto` }),
@@ -1339,21 +1345,19 @@ function renderTfLista(todas, abertas, exp) {
   }
   const cols = [["Pedido de Venda", "Pedido"], ["Tipo", "Tipo"], ["Centro", "Centro"], ["Depósito", "Dep."], ["destino", "Destino (VL06O)"],
     ["Status Cockpit", "Etapa"], ["Status WMS", "Status WMS"], ["Carga", "Carga"], ["Qtde Volume", "Vol."], ["Cadastrada em", "Cadastro"],
-    ["Expedido em", "Expedido"], ["sm", "SM (VL06O)"], ["dataSm", "Data SM"], ["saida", "Saída Mercads."], ["criada", "Remessa criada"], ["inc", "Incoterm"],
+    ["Expedido em", "Expedido"], ["sm", "SM (VL06O)"], ["dataSm", "Data SM"], ["saida", "Saída Mercads."], ["inc", "Incoterm"],
     ["idade", "Idade"], ["parado", "Sem movimento"]];
-  const dicas = { saida: DICA_SAIDA, criada: DICA_CRIADA, inc: DICA_INC, destino: "Centro / depósito da remessa na VL06O (destino da transferência).", dataSm: "Data planejada da saída de mercadorias (VL06O).", sm: "C = concluída; A = aberta (ainda não faturada); sem VL06O = remessa não está na VL06O extraída." };
+  const dicas = { saida: DICA_SAIDA, inc: DICA_INC, destino: "Centro / depósito da remessa na VL06O (destino da transferência).", dataSm: "Data SM da VL06O: realizada quando a SM está concluída (C), planejada quando aberta (A).", sm: "C = concluída; A = aberta (ainda não faturada); sem VL06O = remessa não está na VL06O extraída." };
   const num = ["Qtde Volume", "idade", "parado"];
-  const colsVl = (S.sap && S.sap.meta.vl06o && S.sap.meta.vl06o.colunas) || {};
   const cel = (t, k) => {
     const v = t[k];
     if (k === "idade") return `<td class="num">${t["Expedido em"] ? "–" : fmtHoras(v)}</td>`;
     if (k === "parado") return `<td class="num">${t["Expedido em"] ? "–" : fmtHoras(v)}</td>`;
     if (k === "Cadastrada em" || k === "Expedido em") return `<td>${v ? fmtDataHora(v) : "–"}</td>`;
-    if (k === "criada") return `<td title="${esc(t.criada ? `Fonte: ${t.fonteCriada || (colsVl.data_criacao ? "VL06O" : "ZSD042")}` : "Sem data de criação da remessa")}">${v ? fmtDataHora(v) : "–"}</td>`;
     if (k === "dataSm") return `<td>${v ? fmtDiaISO(v) : "–"}</td>`;
-    if (k === "saida") return v ? `<td>${fmtDiaISO(v)}</td>` : `<td class="vazio-cel" title="${esc(colsVl.data_efetiva_sm ? "Sem data efetiva para esta remessa" : DICA_SAIDA)}">–</td>`;
+    if (k === "saida") return v ? `<td>${fmtDiaISO(v)}</td>` : `<td class="vazio-cel" title="${esc(DICA_SAIDA)}">–</td>`;
     if (k === "sm") return `<td>${smPill(t)}</td>`;
-    if (k === "inc") return `<td ${t.fob ? 'style="font-weight:600"' : ""} title="${esc(t.fonteInc ? `Fonte: ${t.fonteInc}` : "Sem incoterm")}">${esc(v ?? "–")}</td>`;
+    if (k === "inc") return `<td ${t.fob ? 'style="font-weight:600"' : ""} title="${esc(t.inc ? "Fonte: ZSD042" : "Sem incoterm (remessa não está na ZSD042)")}">${esc(v ?? "–")}</td>`;
     if (k === "destino") return `<td>${v ? esc(v) : "–"}</td>`;
     if (k === "Qtde Volume") return `<td class="num">${fmt(v)}</td>`;
     if (k === "Status Cockpit") return `<td class="corta" title="${esc(v ?? "")}">${esc(v ?? "")}</td>`;
@@ -1379,11 +1383,11 @@ $("#tf-busca").oninput = (e) => { clearTimeout(tTf); tTf = setTimeout(() => { TF
 $("#tf-sit").onchange = (e) => { TF.sit = e.target.value; renderTransf(); };
 $("#tf-inc").onchange = (e) => { TF.inc = e.target.value; renderTransf(); };
 $("#tf-sm").onchange = (e) => { TF.sm = e.target.value; renderTransf(); };
-// card FOB: abre (ou limpa) a lista só com as remessas FOB, com a data de criação
+// card FOB: abre (ou limpa) a lista só com as remessas FOB, ordenada pela Data SM
 function filtraFob() {
   const ativo = TF.inc === "FOB";
   TF.inc = ativo ? "TODOS" : "FOB"; TF.sit = "TODAS"; TF.sm = "TODOS"; TF.busca = ""; $("#tf-busca").value = ""; $("#tf-sit").value = "TODAS";
-  if (!ativo) { TF.ord = "criada"; TF.dir = -1; }
+  if (!ativo) { TF.ord = "dataSm"; TF.dir = -1; }
   renderTransf();
   if (!ativo) $("#t-tf").scrollIntoView({ behavior: "smooth", block: "start" });
 }
@@ -1398,8 +1402,8 @@ $("#tf-csv").onclick = () => {
     ["Centro destino (VL06O)", (t) => t.centroVl ?? ""], ["Depósito destino (VL06O)", (t) => t.depVl ?? ""],
     ["Etapa", (t) => t["Status Cockpit"]], ["Status WMS", (t) => t["Status WMS"]], ["Carga", (t) => t.Carga ?? ""], ["Transportadora", (t) => t.Transportadora ?? ""],
     ["Volumes", (t) => t["Qtde Volume"]], ["Cadastro (WMS)", (t) => dh(t["Cadastrada em"])], ["Expedido (WMS)", (t) => dh(t["Expedido em"])],
-    ["SM (VL06O)", (t) => t.smTxt ?? ""], ["Data SM", (t) => d(t.dataSm)], ["Saída de mercadorias", (t) => d(t.saida)], ["Remessa criada em", (t) => dh(t.criada)],
-    ["Incoterm", (t) => t.inc ?? ""], ["Fonte do incoterm", (t) => t.fonteInc ?? ""],
+    ["SM (VL06O)", (t) => t.smTxt ?? ""], ["Data SM", (t) => d(t.dataSm)], ["Saída de mercadorias", (t) => d(t.saida)],
+    ["Incoterm", (t) => t.inc ?? ""],
     ["Idade (h)", (t) => (t["Expedido em"] ? "" : nf1.format(t.idade))], ["Sem movimento (h)", (t) => (t["Expedido em"] ? "" : nf1.format(t.parado))],
   ];
   const l = TF.filtrada || [];
@@ -1437,7 +1441,7 @@ function renderSap() {
     kpi({ rotulo: "Pendentes de integração no WMS", valor: cruza ? fmt(c.pend) : "–", hero: true, det: cruza ? `liberadas no SAP, ainda sem pedido no WMS${pend.length ? ` · a mais antiga há ${fmtHoras(velha)}` : ""}` : "sem base do WMS para cruzar" }),
     kpi({ rotulo: "Bloqueadas no SAP", valor: fmt(c.bloq), det: c.bloq ? `${fmt(motivos)} motivo${motivos === 1 ? "" : "s"} de bloqueio de faturamento` : "nenhuma na lista bloqueada" }),
     kpi({ rotulo: "Integradas no WMS", valor: cruza ? fmt(c.ok) : "–", det: "liberadas no SAP e já no WMS" }),
-    kpi({ rotulo: "Fora do período da base WMS", valor: cruza ? fmt(c.fora) : "–", det: ini ? `criadas antes de ${fmtDiaISO(ini)}, início da base WMS: não contam como pendentes` : "" }),
+    kpi({ rotulo: "Fora do período da base WMS", valor: cruza ? fmt(c.fora) : "–", det: ini ? `criadas antes de ${fmtDiaISO(ini)}, início da base WMS (data de referência do canal): não contam como pendentes` : "" }),
   ].join("");
   const canais = [...new Set([...S.dash.regras.ordem_canais, ...sd.resumo.map((r) => r.Canal)])].filter((x) => sd.resumo.some((r) => r.Canal === x));
   $("#sap-canais").innerHTML = canais.map((cn) => {
@@ -1464,7 +1468,7 @@ function renderSap() {
   $("#sap-sub").textContent = `${fmt(l.length)} remessas${l.length > 300 ? " · mostrando as 300 primeiras (o CSV leva todas)" : ""} · idade desde a criação da remessa até a extração da ZSD042`;
   const notas = [`ZSD042 extraída em <b>${fmtDataHora(zm.data_extracao)}</b>${S.sap.meta.principal ? ` · cruzada com a base do WMS de <b>${fmtDataHora(S.sap.meta.principal.data_extracao)}</b>` : ""}.`];
   if (!cruza) notas.push(`<span class="aviso">Sem base do WMS para cruzar: as pendências não podem ser apontadas. Importe ou publique a base do Acompanhamento Geral.</span>`);
-  else if (ini) notas.push(`Remessas criadas antes de ${fmtDiaISO(ini)} (início da base WMS) aparecem como <b>${esc(st.fora_periodo)}</b>, não como pendentes.`);
+  else if (ini) notas.push(`Remessas criadas antes de ${fmtDiaISO(ini)} (início da base WMS, pela data de referência do canal) aparecem como <b>${esc(st.fora_periodo)}</b>, não como pendentes.`);
   notas.push(`O canal vem do <b>Canal de distribuição</b> da ZSD042 (24 E-commerce, 40 Lojas, 19 Garantia); o centro e o depósito do SAP podem diferir dos do WMS.`);
   $("#sap-nota").innerHTML = notas.map((n) => `<div>${n}</div>`).join("");
   const cols = [["Remessa", "Remessa"], ["Status SAP", "Situação"], ["Canal", "Canal"], ["Centro SAP", "SAP centro / dep."], ["wms", "WMS centro / dep."],
@@ -1524,15 +1528,16 @@ $("#sap-csv").onclick = () => {
 
 // ============================================================ PEDIDO EM DETALHE
 const PASSOS_PED = [
-  ["Cadastrado", "Cadastrada em"], ["Onda gerada", "Onda Gerada em"], ["Separado", "Separado em"],
+  ["Data de referência", REF], ["Onda gerada", "Onda Gerada em"], ["Separado", "Separado em"],
   ["Conferido", "Conferido em"], ["Faturado", "Faturado em"], ["Expedido", "Expedido em"],
 ];
-const ETAPA_LT = ["Cadastro → Onda", "Onda → Separado", "Separado → Conferido", "Conferido → Faturado", "Faturado → Expedido"];
+const ETAPA_LT = ["Referência → Onda", "Onda → Separado", "Separado → Conferido", "Conferido → Faturado", "Faturado → Expedido"];
 function abrePedido(p) {
   if (!p) return;
   const ref = dtBR(S.dash.meta.data_extracao).getTime();
   const h = (a, b) => (b - a) / 3600e3;
-  const datas = PASSOS_PED.map(([, c]) => (p[c] ? dtBR(p[c]).getTime() : null));
+  const valor = (c) => (c === REF ? refDe(p) : p[c]);
+  const datas = PASSOS_PED.map(([, c]) => (valor(c) ? dtBR(valor(c)).getTime() : null));
   const ultimo = datas.reduce((u, d, i) => (d != null ? i : u), -1);
   const lt = (S.dash.leadtime || []).filter((l) => l.chave === p.Canal);
   const med = (etapa) => lt.find((l) => l.etapa === etapa);
@@ -1542,7 +1547,7 @@ function abrePedido(p) {
     if (d != null) {
       const dur = anterior != null ? `<div class="det">${fmtHoras(h(anterior, d))} depois da etapa anterior</div>` : "";
       anterior = d;
-      return `<li class="feito"><span class="pt"></span><span class="nome">${nome}</span><span class="quando">${fmtDataHora(p[PASSOS_PED[i][1]])}</span>${dur}</li>`;
+      return `<li class="feito"><span class="pt"></span><span class="nome">${nome}</span><span class="quando">${PASSOS_PED[i][1] === REF ? fmtRef(valor(REF)) : fmtDataHora(valor(PASSOS_PED[i][1]))}</span>${dur}</li>`;
     }
     if (i < ultimo) return `<li class="falta"><span class="pt"></span><span class="nome">${nome}</span><span class="quando">sem registro no WMS</span></li>`;
     if (i === ultimo + 1 && ultimo >= 0 && !String(p["Status Cockpit"]).startsWith("7")) {
@@ -1569,7 +1574,7 @@ function abrePedido(p) {
     [p.Canal ? "Canal" : "Origem", `${p.Canal ? `${NOME_CANAL[p.Canal] || p.Canal} · ` : "Transferência · "}${p.Centro} / ${p["Depósito"]}`], ["Status no WMS", p["Status WMS"]],
     ["Transportadora", p.Transportadora], ["Carga", p.Carga], ["Onda", p.Onda],
     ["Saída de mercadorias (VL06O)", p.smTxt ? `${p.smTxt}${p.dataSm ? ` · Data SM ${fmtDiaISO(p.dataSm)}` : ""}${p.saida ? ` · saída ${fmtDiaISO(p.saida)}` : ""}` : null],
-    ["Destino (VL06O)", p.destino], ["Incoterm", p.inc ? `${p.inc}${p.fonteInc ? ` (${p.fonteInc})` : ""}` : null],
+    ["Destino (VL06O)", p.destino], ["Incoterm", p.inc ? `${p.inc} (ZSD042)` : null],
     ["Volumes", p["Qtde Volume"]], ["Unidades · SKUs", p["Qtde Uni"] != null ? `${fmt(p["Qtde Uni"])} · ${fmt(p["Qtde SKU"])}` : null],
     ["Antes (base anterior)", p["Status anterior"]],
   ].filter(([, v]) => v != null && v !== "");
@@ -1618,6 +1623,8 @@ function renderQualidade() {
   if (nm.length) avisos.push(`Status sem regra de conversão: ${nm.map(([k, v]) => `<b>${esc(k)}</b> (${v})`).join(", ")}. Inclua em <code>status_cockpit</code>.`);
   const inc = Object.entries(q.inconsistencias_datas || {});
   if (inc.length) avisos.push(`Datas fora de ordem no WMS (mantidas, só informativo): ${inc.map(([k, v]) => `${k}: ${fmt(v)}`).join("; ")}.`);
+  const fb = Object.entries(q.data_referencia_fallback || {});
+  if (fb.length) avisos.push(`${fb.map(([k, v]) => `<b>${fmt(v)}</b> pedidos de ${esc(k)}`).join(" e ")} sem <b>Emitido em</b> no WMS: a data de referência caiu para <b>Cadastrada em</b> (com hora).`);
   if (q.sem_data_faturamento) avisos.push(`${fmt(q.sem_data_faturamento)} pedidos faturados/expedidos sem data de faturamento no WMS: ficam fora do % no prazo.`);
   if (q.comparativo_erro) avisos.push(`Não foi possível comparar com a base anterior (${esc(q.comparativo_erro)}). O restante do painel está correto.`);
   if (S.dash.meta.sla_cortado_pela_janela) avisos.push(`O % faturado no prazo é medido a partir de ${fmtDiaLongo(S.dash.meta.sla_inicio)}: os primeiros ${S.dash.regras.sla_dias_cobertura ?? 7} dias da exportação ficam de fora porque nela faltam pedidos cadastrados antes do início.`);
@@ -1665,7 +1672,7 @@ function render() {
   if (locais.length) $("#faixa-local-texto").textContent = ` Você está vendo ${locais.join(" e ")}. Ainda não ${locais.length > 1 ? "estão publicadas" : "está publicada"} para o time.`;
   atualizaSeloCub();
   atualizaSeloSap();
-  $("#rodape").innerHTML = `Base: ${esc(S.dash.meta.arquivo)} · período de cadastro ${fmtDataHora(S.dash.meta.periodo_base.inicio)} a ${fmtDataHora(S.dash.meta.periodo_base.fim)} · ${fmt(S.dash.qualidade.linhas_tratadas)} pedidos tratados · regras ${S.dash.meta.versao_regras} · pipeline v${S.dash.meta.versao_pipeline}`;
+  $("#rodape").innerHTML = `Base: ${esc(S.dash.meta.arquivo)} · período (data de referência) ${fmtDataHora(S.dash.meta.periodo_base.inicio)} a ${fmtDataHora(S.dash.meta.periodo_base.fim)} · ${fmt(S.dash.qualidade.linhas_tratadas)} pedidos tratados · regras ${S.dash.meta.versao_regras} · pipeline v${S.dash.meta.versao_pipeline}`;
 }
 let tResize;
 addEventListener("resize", () => { clearTimeout(tResize); tResize = setTimeout(render, 150); });
