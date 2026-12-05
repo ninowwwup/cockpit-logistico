@@ -4,6 +4,9 @@ name: Processar base e publicar painel
 on:
   push:
     branches: [main]
+    # Só mexer em data/entrada (bases do WMS e SAP_ZSD042_*.csv / SAP_VL06O_*.csv do robô) dispara o processamento.
+    # data/solicitacoes/** (pedido de extração do painel e status do robô) NÃO está na lista, de propósito:
+    # senão cada clique em "Solicitar extração SAP" e cada sinal de vida do robô republicaria o painel.
     paths:
       - "data/entrada/**"
       - "cockpit-logistico/data/entrada/**"
@@ -50,9 +53,9 @@ jobs:
             for f in data/entrada/*; do git mv "$f" cockpit-logistico/data/entrada/; done
           fi
 
-      # Aceita o Acompanhamento Geral e/ou a cubagem (Acompanhamento Saída por Nota Fiscal), reconhecida pela
-      # coluna 'Cubagem (m³)'. Chegando só uma das duas, o cruzamento é refeito com a última da outra.
-      - name: "Tratar base(s) nova(s): Acompanhamento Geral e/ou cubagem"
+      # Aceita o Acompanhamento Geral, a cubagem (coluna 'Cubagem (m³)') e as bases do SAP (ZSD042 e VL06O, .csv do robô
+      # ou .xlsx), todas reconhecidas pelas colunas. Chegando só uma, o cruzamento é refeito com a última das outras.
+      - name: "Tratar base(s) nova(s): Acompanhamento Geral, cubagem e/ou SAP (ZSD042, VL06O)"
         working-directory: cockpit-logistico
         run: |
           ARGS="--build-site _site"
