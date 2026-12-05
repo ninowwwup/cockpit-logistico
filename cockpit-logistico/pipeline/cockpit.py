@@ -165,13 +165,21 @@ def ler_base(conteudo: bytes, nome_arquivo: str = "") -> pd.DataFrame:
 
 
 def detectar_tipo(conteudo: bytes, nome_arquivo: str = "") -> str:
-    """'cubagem' (Acompanhamento Saída por Nota Fiscal: tem a coluna 'Cubagem (m³)')
-    ou 'base' (Acompanhamento Geral). Decide só pelo cabeçalho, nunca pelo nome do arquivo."""
+    """'cubagem' (Acompanhamento Saída por Nota Fiscal: tem a coluna 'Cubagem (m³)'), 'sap_zsd042',
+    'sap_vl06o' ou 'base' (Acompanhamento Geral). Decide só pelo cabeçalho, nunca pelo nome do arquivo."""
     try:
         cols = _ler_tabela(conteudo, nome_arquivo, so_cabecalho=True).columns
     except Exception:
         return "base"  # deixa o leitor da base principal dar a mensagem de erro
-    return "cubagem" if any(normalizar_texto(c) == "CUBAGEM M3" for c in cols) else "base"
+    nomes = {normalizar_texto(c) for c in cols}
+    if "CUBAGEM M3" in nomes:
+        return "cubagem"
+    # bases do SAP: reconhecidas pelas colunas (ZSD042: Tipo de Lista + Canal distribuição; VL06O: St.mov.mercadorias)
+    if {"REMESSA", "TIPO DE LISTA", "CANAL DISTRIBUICAO"} <= nomes:
+        return "sap_zsd042"
+    if {"REMESSA", "ST MOV MERCADORIAS"} <= nomes:
+        return "sap_vl06o"
+    return "base"
 
 
 # ----------------------------------------------------------------------------- tratamento
@@ -891,3 +899,414 @@ def recruzar_cubagem(cubagem: dict, dash: dict | None, regras: dict) -> dict:
     m = cubagem["meta"]
     return montar_cubagem(cub, cubagem.get("qualidade", {}), datetime.fromisoformat(m["data_extracao"]),
                           regras, m.get("arquivo") or "", dash)
+
+
+# ----------------------------------------------------------------------------- SAP (ZSD042 + VL06O)
+# ZSD042: remessas liberadas para embarque / bloqueadas para faturamento (1 linha por item).
+# VL06O : remessas de saída com o status da saída de mercadorias (SM) (1 linha por item).
+# Cada base vira 1 linha por Remessa e é cruzada com o WMS (Remessa SAP = Pedido de Venda do WMS).
+# Nada de cliente, preço ou usuário passa daqui: Nome, Preço crédito, Recebedor e Criado por saem na anonimização.
+SAP_PADRAO = {
+    "canais_distribuicao": {"24": "E-COMMERCE", "40": "LOJAS", "19": "GARANTIA"},
+    "status": {"pendente": "0. Pendente de integração no WMS", "bloqueada": "Bloqueada no SAP",
+               "fora_periodo": "Fora do período da base WMS", "no_wms": "Integrada no WMS",
+               "sem_base_wms": "Sem base WMS para cruzar"},
+    "texto_lista_bloqueada": "BLOQUEAD", "texto_lista_liberada": "LIBERAD",
+    "status_sm": {"C": "Concluído", "A": "Aberto (não faturado)", "sem": "Sem VL06O"},
+    "incoterm_fob": "FOB", "margem_cobertura_horas": 0,
+    "idade_pendente_atencao_horas": 4, "idade_pendente_critica_horas": 24,
+    "colunas_a_esvaziar": ["Nome", "Preço crédito", "Recebedor mercadoria", "Nome recebedor merc.", "Criado por"],
+}
+COLS_ZSD = ["Remessa", "Criada em", "Tipo doc.vendas", "Transportadora", "Incoterm", "Escritório de vendas", "Região",
+            "Centro SAP", "Depósito SAP", "Canal cód.", "Canal", "Lista", "Bloqueio", "Itens", "Qtd"]
+COLS_VL = ["Remessa", "Centro SAP", "Depósito SAP", "Canal cód.", "Canal", "Status SM", "Data SM", "Data efetiva SM",
+           "Criada em", "Incoterm", "Itens", "Qtd"]
+# nomes possíveis (normalizados) das colunas que o layout atual da VL06O ainda não traz
+_VL_CRIACAO = ("DATA DE CRIACAO", "CRIADO EM", "DATA CRIACAO", "DATA DE CRIACAO DA REMESSA")
+_VL_SM_EFETIVA = ("DATA EFETIVA SM", "DATA EFETIVA DA SM", "SAIDA MERC", "SAIDA MERCADORIAS", "SAIDA MERCADS",
+                  "DATA SAIDA MERCADORIAS", "DT EFETIVA SM", "DATA SM EFETIVA", "DATA REAL SM")
+_VL_INCOTERM = ("INCOTERMS", "INCOTERM")
+
+
+def _cfg_sap(regras: dict) -> dict:
+    cfg = {**SAP_PADRAO, **(regras.get("sap") or {})}
+    for k in ("status", "status_sm", "canais_distribuicao"):
+        cfg[k] = {**SAP_PADRAO[k], **((regras.get("sap") or {}).get(k) or {})}
+    return cfg
+
+
+def _achar_col(df: pd.DataFrame, candidatos) -> str | None:
+    mapa = {normalizar_texto(c): c for c in df.columns}
+    for c in candidatos:
+        if normalizar_texto(c) in mapa:
+            return mapa[normalizar_texto(c)]
+    return None
+
+
+def _txt(df: pd.DataFrame, col) -> pd.Series:
+    """Coluna como texto sem espaços; vazio vira None."""
+    if col is None:
+        return pd.Series([None] * len(df), index=df.index, dtype=object)
+    return df[col].astype(object).map(lambda v: None if v is None or (isinstance(v, float) and np.isnan(v)) or pd.isna(v)
+                                       else (str(v).strip() or None))
+
+
+def _cod(v):
+    """'24', '24.0' e '024' -> '24'."""
+    if not isinstance(v, str) or not v.strip():
+        return None
+    s = re.sub(r"\.0+$", "", v.strip()).lstrip("0")
+    return s or "0"
+
+
+def _data_sap(s: pd.Series) -> pd.Series:
+    """Data do SAP: ISO (2026-10-07 [00:00:00], como vem do .xlsx) ou dd/mm/aaaa e dd.mm.aaaa (CSV do robô)."""
+    def iso(v):
+        return v.strip()[:10] if isinstance(v, str) and re.match(r"^\s*\d{4}-\d{2}-\d{2}", v) else None
+
+    def br(v):
+        return re.sub(r"[.-]", "/", v.strip())[:10] if isinstance(v, str) and re.match(r"^\s*\d{1,2}[./-]\d{1,2}[./-]\d{4}", v) else None
+    a = pd.to_datetime(s.astype(object).map(iso), format="%Y-%m-%d", errors="coerce")
+    b = pd.to_datetime(s.astype(object).map(br), format="%d/%m/%Y", errors="coerce")
+    return a.fillna(b)
+
+
+def _hora_sap(s: pd.Series) -> pd.Series:
+    """'17:34:30', '17:34' ou '1900-01-01 17:34:30' -> timedelta (vazio -> 0)."""
+    def seg(v):
+        m = re.search(r"(\d{1,2}):(\d{2})(?::(\d{2}))?", v) if isinstance(v, str) else (
+            re.search(r"(\d{1,2}):(\d{2})(?::(\d{2}))?", str(v)) if v is not None and not pd.isna(v) else None)
+        return int(m.group(1)) * 3600 + int(m.group(2)) * 60 + int(m.group(3) or 0) if m else 0
+    return pd.to_timedelta(s.astype(object).map(seg).astype("int64"), unit="s")
+
+
+def _iso_s(s: pd.Series) -> pd.Series:
+    return s.dt.strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def _canal_sap(cod: pd.Series, cfg: dict) -> pd.Series:
+    mapa = {_cod(k): v for k, v in cfg["canais_distribuicao"].items()}
+    return cod.map(lambda c: mapa.get(c) if isinstance(c, str) else None)
+
+
+def _junta(s: pd.Series):
+    v = list(dict.fromkeys(x for x in s if x is not None and not pd.isna(x)))
+    return " / ".join(v) or None
+
+
+def ler_sap(conteudo: bytes, nome_arquivo: str = ""):
+    """Lê o .csv (;) do robô ou o .xlsx original do SAP. Devolve (tipo, DataFrame cru em texto)."""
+    df = _ler_tabela(conteudo, nome_arquivo)
+    nomes = {normalizar_texto(c) for c in df.columns}
+    if {"REMESSA", "TIPO DE LISTA", "CANAL DISTRIBUICAO"} <= nomes:
+        return "sap_zsd042", df
+    if {"REMESSA", "ST MOV MERCADORIAS"} <= nomes:
+        return "sap_vl06o", df
+    raise ValueError("Arquivo não parece ser a ZSD042 nem a VL06O do SAP. "
+                     "A ZSD042 precisa das colunas Remessa, Tipo de Lista e Canal distribuição; "
+                     "a VL06O, de Remessa e St.mov.mercadorias.")
+
+
+def anonimizar_sap(conteudo: bytes, nome_arquivo: str = "", colunas=None, regras: dict | None = None):
+    """Esvazia nome do cliente, preço, recebedor e usuário da base crua do SAP. Mantém o resto (inclusive a
+    transportadora, coluna Nome.1). Retorna (bytes, nome_arquivo); .xlsx vira CSV (;)."""
+    cols = colunas if colunas is not None else _cfg_sap(regras or {})["colunas_a_esvaziar"]
+    return anonimizar_cubagem(conteudo, nome_arquivo, cols)
+
+
+def _data_ext_sap(nome_arquivo: str):
+    data_ext = extrair_data_exportacao(nome_arquivo)
+    origem = "nome do arquivo" if data_ext else "horário do processamento"
+    return (data_ext or datetime.now(TZ_BR).replace(tzinfo=None)), origem
+
+
+def tratar_zsd042(df_bruto: pd.DataFrame, regras: dict, nome_arquivo: str = ""):
+    """ZSD042 (1 linha por item) -> (1 linha por Remessa, qualidade, data_extracao).
+    Lista = Bloqueada se algum item está na lista de bloqueadas; senão Liberada. O canal vem do Canal distribuição."""
+    cfg = _cfg_sap(regras)
+    df = df_bruto.copy()
+    c = lambda *n: _achar_col(df, n)
+    rem = _txt(df, c("Remessa")).map(lambda v: _cod(re.sub(r"\.0+$", "", v)) if isinstance(v, str) and v else None)
+    lista_n = _txt(df, c("Tipo de Lista")).map(lambda v: normalizar_texto(v) if isinstance(v, str) and v else "")
+    cria = _data_sap(df[c("Data de criação", "Criado em")]) if c("Data de criação", "Criado em") else pd.Series(pd.NaT, index=df.index)
+    if c("Data de criação") and c("Hora da criação"):
+        cria = cria + _hora_sap(df[c("Hora da criação")])
+    cod = _txt(df, c("Canal distribuição")).map(_cod)
+    qtd = parse_decimal_br(df[c("Qtd.remessa")]) if c("Qtd.remessa") else pd.Series(np.nan, index=df.index)
+    it = pd.DataFrame({
+        "Remessa": rem, "Criada em": cria, "Tipo doc.vendas": _txt(df, c("Tipo doc.vendas")),
+        "Transportadora": _txt(df, c("Nome.1", "Transportadora")).map(lambda v: _limpar_nome(v) or None if isinstance(v, str) and v else None),
+        "Incoterm": _txt(df, c("Incoterms", "Incoterm")).map(lambda v: v.upper() if isinstance(v, str) and v else None),
+        "Escritório de vendas": _txt(df, c("Escritório de vendas")), "Região": _txt(df, c("Região")),
+        "Centro SAP": _txt(df, c("Centro")).map(lambda v: v.upper() if isinstance(v, str) and v else None),
+        "Depósito SAP": _txt(df, c("Depósito")).map(lambda v: v.upper() if isinstance(v, str) and v else None),
+        "Canal cód.": cod, "_bloq": lista_n.str.contains(cfg["texto_lista_bloqueada"], regex=False),
+        "_lib": lista_n.str.contains(cfg["texto_lista_liberada"], regex=False),
+        "Bloqueio": _txt(df, c("Bloq.Fat.Fornecimento")), "Qtd": qtd,
+    })
+    q = {"linhas_lidas": int(len(df)), "sem_remessa": int(it["Remessa"].isna().sum())}
+    it = it[it["Remessa"].notna()]
+    g = it.groupby("Remessa", sort=False)
+    out = g.agg({"Criada em": "min", "Tipo doc.vendas": "first", "Transportadora": "first", "Incoterm": "first",
+                 "Escritório de vendas": "first", "Região": "first", "Centro SAP": "first", "Depósito SAP": "first",
+                 "Canal cód.": "first", "_bloq": "max", "_lib": "max", "Bloqueio": _junta, "Qtd": "sum"})
+    out["Itens"] = g.size()
+    out = out.reset_index()
+    out["Lista"] = np.select([out["_bloq"].astype(bool), out["_lib"].astype(bool)], ["Bloqueada", "Liberada"], "")
+    q["remessas_sem_lista"] = int((out["Lista"] == "").sum())
+    out = out[out["Lista"] != ""].copy()
+    out.loc[out["Lista"] != "Bloqueada", "Bloqueio"] = None
+    out["Canal"] = _canal_sap(out["Canal cód."], cfg)
+    nao = out[out["Canal"].isna()]["Canal cód."].fillna("(vazio)").value_counts()
+    q["canais_nao_mapeados"] = {str(k): int(v) for k, v in nao.items()}
+    out["Canal"] = out["Canal"].where(out["Canal"].notna(), out["Canal cód."].map(lambda x: f"Canal {x}" if isinstance(x, str) and x else "(sem canal)"))
+    out["Qtd"] = out["Qtd"].round(3)
+    out["Criada em"] = _iso_s(pd.to_datetime(out["Criada em"]))
+    out = out[COLS_ZSD].reset_index(drop=True)
+    d = pd.to_datetime(out["Criada em"], errors="coerce")
+    q.update({"remessas": int(len(out)), "liberadas": int((out["Lista"] == "Liberada").sum()),
+              "bloqueadas": int((out["Lista"] == "Bloqueada").sum()),
+              "criacao_min": _iso(d.min()), "criacao_max": _iso(d.max())})
+    data_ext, q["data_extracao_origem"] = _data_ext_sap(nome_arquivo)
+    return out, q, data_ext
+
+
+def tratar_vl06o(df_bruto: pd.DataFrame, regras: dict, nome_arquivo: str = ""):
+    """VL06O (1 linha por item) -> (1 linha por Remessa, qualidade, data_extracao).
+    Status SM: 'A' se algum item ainda está aberto (não faturado), 'C' se todos concluídos.
+    Usa Data de criação, Data efetiva da SM e Incoterms SE a exportação trouxer essas colunas
+    (qualidade.colunas diz quais); o layout atual não traz."""
+    cfg = _cfg_sap(regras)
+    df = df_bruto.copy()
+    c = lambda *n: _achar_col(df, n)
+    col_cria = next((x for x in df.columns if normalizar_texto(x) in _VL_CRIACAO), None)
+    col_efet = next((x for x in df.columns if normalizar_texto(x) in _VL_SM_EFETIVA), None)
+    col_inc = next((x for x in df.columns if normalizar_texto(x) in _VL_INCOTERM), None)
+    col_hora = next((x for x in df.columns if normalizar_texto(x) in ("HORA DA CRIACAO", "HORA CRIACAO")), None)
+    rem = _txt(df, c("Remessa")).map(lambda v: _cod(re.sub(r"\.0+$", "", v)) if isinstance(v, str) and v else None)
+    cria = _data_sap(df[col_cria]) if col_cria else pd.Series(pd.NaT, index=df.index)
+    if col_cria and col_hora:
+        cria = cria + _hora_sap(df[col_hora])
+    sm = _txt(df, c("St.mov.mercadorias")).map(lambda v: v.upper() if isinstance(v, str) and v else None)
+    cod = _txt(df, c("Canal distribuição")).map(_cod)
+    qtd = parse_decimal_br(df[c("Qtd.remessa")]) if c("Qtd.remessa") else pd.Series(np.nan, index=df.index)
+    it = pd.DataFrame({
+        "Remessa": rem, "Centro SAP": _txt(df, c("Centro")).map(lambda v: v.upper() if isinstance(v, str) and v else None),
+        "Depósito SAP": _txt(df, c("Depósito")).map(lambda v: v.upper() if isinstance(v, str) and v else None), "Canal cód.": cod,
+        "_a": sm.eq("A"), "_c": sm.eq("C"),
+        "Data SM": _data_sap(df[c("Data SM")]) if c("Data SM") else pd.Series(pd.NaT, index=df.index),
+        "Data efetiva SM": _data_sap(df[col_efet]) if col_efet else pd.Series(pd.NaT, index=df.index),
+        "Criada em": cria, "Incoterm": _txt(df, col_inc).map(lambda v: v.upper() if isinstance(v, str) and v else None), "Qtd": qtd,
+    })
+    q = {"linhas_lidas": int(len(df)), "sem_remessa": int(it["Remessa"].isna().sum()),
+         "colunas": {"data_criacao": bool(col_cria), "data_efetiva_sm": bool(col_efet), "incoterm": bool(col_inc)}}
+    it = it[it["Remessa"].notna()]
+    g = it.groupby("Remessa", sort=False)
+    out = g.agg({"Centro SAP": "first", "Depósito SAP": "first", "Canal cód.": "first", "_a": "max", "_c": "max",
+                 "Data SM": "min", "Data efetiva SM": "max", "Criada em": "min", "Incoterm": "first", "Qtd": "sum"})
+    out["Itens"] = g.size()
+    out = out.reset_index()
+    out["Status SM"] = np.select([out["_a"].astype(bool), out["_c"].astype(bool)], ["A", "C"], "")
+    out["Canal"] = _canal_sap(out["Canal cód."], cfg)
+    out["Canal"] = out["Canal"].where(out["Canal"].notna(), out["Canal cód."].map(lambda x: f"Canal {x}" if isinstance(x, str) and x else "(sem canal)"))
+    out["Qtd"] = out["Qtd"].round(3)
+    for k in ("Data SM", "Data efetiva SM", "Criada em"):
+        out[k] = _iso_s(pd.to_datetime(out[k]))
+    out = out[COLS_VL].reset_index(drop=True)
+    d = pd.to_datetime(out["Data SM"], errors="coerce")
+    q.update({"remessas": int(len(out)), "sm_concluida": int((out["Status SM"] == "C").sum()),
+              "sm_aberta": int((out["Status SM"] == "A").sum()), "sm_sem_status": int((out["Status SM"] == "").sum()),
+              "data_sm_min": _iso(d.min()), "data_sm_max": _iso(d.max())})
+    data_ext, q["data_extracao_origem"] = _data_ext_sap(nome_arquivo)
+    return out, q, data_ext
+
+
+def ler_tratada_sap(conteudo: bytes) -> pd.DataFrame:
+    """tratada.csv(.gz) do histórico SAP -> DataFrame (texto; Itens e Qtd numéricos)."""
+    if conteudo[:2] == b"\x1f\x8b":
+        conteudo = gzip.decompress(conteudo)
+    df = pd.read_csv(io.BytesIO(conteudo), sep=";", dtype=str, encoding="utf-8-sig")
+    for c in ("Itens", "Qtd"):
+        if c in df.columns:
+            df[c] = pd.to_numeric(df[c], errors="coerce")
+    return df
+
+
+def wms_para_sap(dash: dict | None, tratada: pd.DataFrame | None = None) -> dict | None:
+    """O que o cruzamento com o SAP precisa do WMS: todos os pedidos da base tratada, as transferências
+    (O PROPRIO) e o início do período coberto (menor 'Cadastrada em')."""
+    if not dash:
+        return None
+    ped = None
+    if tratada is not None:
+        ped = tratada[[c for c in ("Pedido de Venda", "Canal", "Centro", "Depósito", "Status Cockpit") if c in tratada.columns]].copy()
+    return {"pedidos": ped, "transferencias": _df_registros(dash.get("transferencias")),
+            "inicio": ((dash.get("meta") or {}).get("periodo_base") or {}).get("inicio"),
+            "data_extracao": (dash.get("meta") or {}).get("data_extracao"),
+            "arquivo": (dash.get("meta") or {}).get("arquivo")}
+
+
+def _df_do_json(b: dict | None) -> dict | None:
+    if not b:
+        return None
+    df = pd.DataFrame(b["tratada"]["rows"], columns=b["tratada"]["cols"])
+    todas = COLS_VL if "Status SM" in df.columns else COLS_ZSD
+    df = df.reindex(columns=todas)
+    for c in df.columns:
+        if c not in ("Itens", "Qtd"):
+            df[c] = df[c].astype(object).where(df[c].notna(), None)
+    return {"df": df, "meta": b["meta"]}
+
+
+def montar_sap(zsd: dict | None, vl: dict | None, wms: dict | None, regras: dict) -> dict:
+    """Cruza a última ZSD042 e a última VL06O com a base do WMS e monta o sap.json.
+
+    zsd / vl = {"df": tratada, "meta": {"arquivo", "data_extracao", "qualidade"}}; wms = wms_para_sap().
+    - ZSD042 'Liberadas' que não estão no WMS: 'Pendente de integração no WMS' (se a remessa foi criada
+      antes do início do período da base WMS, 'Fora do período da base WMS'); 'Bloqueadas': 'Bloqueada no SAP'.
+    - Transferências (O PROPRIO) cruzadas com a VL06O: status da SM, data, incoterm (FOB), centro/depósito SAP."""
+    cfg = _cfg_sap(regras)
+    st, smr = cfg["status"], cfg["status_sm"]
+    cruza = bool(wms and wms.get("pedidos") is not None)
+    ext_wms = pd.Timestamp(wms["inicio"]).normalize() - pd.Timedelta(hours=float(cfg["margem_cobertura_horas"])) \
+        if cruza and wms.get("inicio") else None
+
+    # ---- WMS: chave -> centro / depósito / etapa
+    idx = pd.DataFrame(columns=["Centro", "Depósito", "Status Cockpit"])
+    if cruza:
+        partes = []
+        for k in ("pedidos", "transferencias"):
+            x = wms.get(k)
+            if x is not None and len(x):
+                x = x.copy()
+                x["_k"] = _chave_doc(x["Pedido de Venda"])
+                partes.append(x.dropna(subset=["_k"]).reindex(columns=["_k", "Centro", "Depósito", "Status Cockpit"]))
+        if partes:
+            idx = pd.concat(partes).drop_duplicates("_k", keep="last").set_index("_k")
+
+    z_ok, vz = zsd is not None, None
+    zsd_out = None
+    z = None
+    if z_ok:
+        z = zsd["df"].copy()
+        z["_t"] = pd.to_datetime(z["Criada em"], errors="coerce")
+        z["Centro WMS"] = z["Remessa"].map(idx["Centro"]) if cruza else None
+        z["Depósito WMS"] = z["Remessa"].map(idx["Depósito"]) if cruza else None
+        z["Status WMS"] = z["Remessa"].map(idx["Status Cockpit"]) if cruza else None
+        no_wms = z["Remessa"].isin(idx.index) if cruza else pd.Series(False, index=z.index)
+        bloq = z["Lista"].eq("Bloqueada")
+        antiga = (z["_t"] < ext_wms) if ext_wms is not None else pd.Series(False, index=z.index)
+        z["Status SAP"] = np.select(
+            [bloq, pd.Series(not cruza, index=z.index), no_wms, antiga],
+            [st["bloqueada"], st["sem_base_wms"], st["no_wms"], st["fora_periodo"]], st["pendente"])
+        resumo = (z.groupby(["Canal", "Status SAP"]).agg(remessas=("Remessa", "size"), itens=("Itens", "sum"))
+                  .reset_index())
+        lista = z[z["Status SAP"].isin([st["pendente"], st["bloqueada"], st["fora_periodo"]])].sort_values("_t")
+        cols_l = ["Remessa", "Status SAP", "Canal", "Canal cód.", "Centro SAP", "Depósito SAP", "Centro WMS",
+                  "Depósito WMS", "Status WMS", "Criada em", "Transportadora", "Incoterm", "Bloqueio",
+                  "Tipo doc.vendas", "Itens", "Qtd"]
+        mapa = None
+        integ = z[z["Status SAP"] == st["no_wms"]]
+        if cruza and len(integ):
+            mapa = (integ.groupby(["Centro SAP", "Depósito SAP", "Centro WMS", "Depósito WMS"], dropna=False)
+                    .size().rename("remessas").reset_index().sort_values("remessas", ascending=False))
+        zsd_out = {
+            "resumo": _registros(resumo), "remessas": _registros(lista[cols_l]),
+            "mapa_centros": _registros(mapa) if mapa is not None else None,
+            "cobertura": {"inicio_wms": ext_wms.strftime("%Y-%m-%dT%H:%M:%S") if ext_wms is not None else None,
+                          "cruzado_com_wms": cruza},
+        }
+
+    # ---- transferências (O PROPRIO) x VL06O
+    tf_out = tf_res = None
+    tf = wms.get("transferencias") if wms else None
+    if tf is not None and len(tf):
+        t = tf.reindex(columns=["Pedido de Venda", "Tipo", "Centro", "Depósito", "Status Cockpit", "Status WMS",
+                                "Transportadora", "Carga"]).copy()
+        t.insert(0, "Chave", _chave_doc(t["Pedido de Venda"]))
+        vq = (vl["meta"].get("qualidade") or {}).get("colunas", {}) if vl else {}
+        v = vl["df"].drop_duplicates("Remessa", keep="last").set_index("Remessa") if vl else None
+        k = t["Chave"]
+        sm = k.map(v["Status SM"]) if v is not None else pd.Series(None, index=t.index, dtype=object)
+        t["SM"] = np.select([sm.eq("C"), sm.eq("A"), sm.notna() & ~sm.isin(["C", "A"]) & k.isin(v.index if v is not None else [])],
+                            [smr["C"], smr["A"], "Sem status"], smr["sem"])
+        t["Data SM"] = k.map(v["Data SM"]) if v is not None else None
+        t["Saída Mercads."] = k.map(v["Data efetiva SM"]) if v is not None else None
+        t["Centro VL06O"] = k.map(v["Centro SAP"]) if v is not None else None
+        t["Depósito VL06O"] = k.map(v["Depósito SAP"]) if v is not None else None
+        zi = z.drop_duplicates("Remessa", keep="last").set_index("Remessa") if z is not None else None
+        inc_v = k.map(v["Incoterm"]) if v is not None and vq.get("incoterm") else pd.Series(None, index=t.index, dtype=object)
+        inc_z = k.map(zi["Incoterm"]) if zi is not None else pd.Series(None, index=t.index, dtype=object)
+        t["Incoterm"] = inc_v.where(inc_v.notna(), inc_z)
+        t["Fonte incoterm"] = pd.Series(np.select([inc_v.notna(), inc_z.notna()], ["VL06O", "ZSD042"], ""), index=t.index).replace("", None)
+        cr_v = k.map(v["Criada em"]) if v is not None and vq.get("data_criacao") else pd.Series(None, index=t.index, dtype=object)
+        cr_z = k.map(zi["Criada em"]) if zi is not None else pd.Series(None, index=t.index, dtype=object)
+        t["Criada em"] = cr_v.where(cr_v.notna(), cr_z)
+        t["Fonte criação"] = pd.Series(np.select([cr_v.notna(), cr_z.notna()], ["VL06O", "ZSD042"], ""), index=t.index).replace("", None)
+        fob = t["Incoterm"].map(lambda x: normalizar_texto(x) == normalizar_texto(cfg["incoterm_fob"]) if x else False)
+        t["FOB"] = fob
+        tf_out = _registros(t)
+        tf_res = {
+            "total": int(len(t)), "concluidas": int((t["SM"] == smr["C"]).sum()),
+            "abertas": int((t["SM"] == smr["A"]).sum()), "sem_vl06o": int((t["SM"] == smr["sem"]).sum()),
+            "fob": int(fob.sum()), "fob_vl06o": int((fob & (t["Fonte incoterm"] == "VL06O")).sum()),
+            "fob_zsd042": int((fob & (t["Fonte incoterm"] == "ZSD042")).sum()),
+            "com_incoterm": int(t["Incoterm"].notna().sum()),
+        }
+
+    bases = {}  # as bases tratadas seguem no sap.json para refazer o cruzamento no navegador (VL06O: só o necessário)
+    for nome, b in (("zsd042", zsd), ("vl06o", vl)):
+        if b:
+            d = b["df"]
+            if nome == "vl06o":
+                col = (b["meta"].get("qualidade") or {}).get("colunas", {})
+                manter = ["Remessa", "Centro SAP", "Depósito SAP", "Status SM", "Data SM"] + [
+                    c for c, k in (("Data efetiva SM", "data_efetiva_sm"), ("Criada em", "data_criacao"), ("Incoterm", "incoterm"))
+                    if col.get(k)]
+                d = d.reindex(columns=manter).copy()
+                d["Data SM"] = d["Data SM"].astype(object).map(lambda v: v[:10] if isinstance(v, str) else v)
+            d = d.astype(object).where(d.notna(), None)
+            bases[nome] = {"meta": b["meta"], "tratada": {"cols": list(d.columns), "rows": d.values.tolist()}}
+    return {
+        "meta": {
+            "versao_pipeline": VERSAO_PIPELINE, "versao_regras": regras.get("versao_regras"),
+            "processado_em": datetime.now(TZ_BR).strftime("%Y-%m-%dT%H:%M:%S"),
+            "zsd042": ({k: zsd["meta"].get(k) for k in ("arquivo", "data_extracao")} | {"remessas": int(len(zsd["df"]))}) if zsd else None,
+            "vl06o": ({k: vl["meta"].get(k) for k in ("arquivo", "data_extracao")}
+                      | {"remessas": int(len(vl["df"])), "colunas": (vl["meta"].get("qualidade") or {}).get("colunas", {}),
+                         "data_sm_min": (vl["meta"].get("qualidade") or {}).get("data_sm_min"),
+                         "data_sm_max": (vl["meta"].get("qualidade") or {}).get("data_sm_max")}) if vl else None,
+            "principal": {"data_extracao": wms.get("data_extracao"), "arquivo": wms.get("arquivo"),
+                          "inicio": wms.get("inicio")} if wms else None,
+            "config": {"status": st, "status_sm": smr, "incoterm_fob": cfg["incoterm_fob"],
+                       "idade_pendente_atencao_horas": cfg["idade_pendente_atencao_horas"],
+                       "idade_pendente_critica_horas": cfg["idade_pendente_critica_horas"]},
+        },
+        "qualidade": {"zsd042": (zsd["meta"].get("qualidade") if zsd else None),
+                      "vl06o": (vl["meta"].get("qualidade") if vl else None)},
+        "zsd042": zsd_out,
+        "transferencias": tf_out,
+        "transferencias_resumo": tf_res,
+        "bases": bases,
+    }
+
+
+def processar_sap(conteudo: bytes, nome_arquivo: str, regras: dict, wms: dict | None = None,
+                  sap_anterior: dict | None = None):
+    """Ponto de entrada de uma base SAP (ZSD042 ou VL06O): bytes -> (tipo, tratada, sap_dict).
+    `sap_anterior` (o sap.json na tela) traz a outra base já tratada, para o cruzamento completo."""
+    tipo, bruto = ler_sap(conteudo, nome_arquivo)
+    fn = tratar_zsd042 if tipo == "sap_zsd042" else tratar_vl06o
+    df, q, data_ext = fn(bruto, regras, nome_arquivo)
+    nova = {"df": df, "meta": {"arquivo": nome_arquivo.removesuffix(".gz"), "qualidade": q,
+                               "data_extracao": pd.Timestamp(data_ext).strftime("%Y-%m-%dT%H:%M:%S")}}
+    ant = (sap_anterior or {}).get("bases", {})
+    zsd = nova if tipo == "sap_zsd042" else _df_do_json(ant.get("zsd042"))
+    vl = nova if tipo == "sap_vl06o" else _df_do_json(ant.get("vl06o"))
+    return tipo, df, montar_sap(zsd, vl, wms, regras)
+
+
+def recruzar_sap(sap: dict, wms: dict | None, regras: dict) -> dict:
+    """Refaz o cruzamento de um sap.json já montado com outra base do WMS (quando só o WMS muda)."""
+    b = sap.get("bases", {})
+    return montar_sap(_df_do_json(b.get("zsd042")), _df_do_json(b.get("vl06o")), wms, regras)
