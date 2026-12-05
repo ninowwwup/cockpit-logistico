@@ -14,7 +14,8 @@ const S = {
   sub: "desempenho",      // sub-aba de Transportadoras
   sap: null,              // sap.json (publicado ou importado): ZSD042 e VL06O cruzadas com o WMS
   sapLocal: [],           // bases SAP importadas e ainda não publicadas: { tipo, arquivo, anon, nomeAnon, nomeEnvio }
-  ped: { busca: "", status: "TODOS", prazo: "TODOS", mud: "TODOS", transp: "TODOS", wms: "TODOS", corte: false, ord: "idade", dir: -1, pag: 0 },
+  ped: { busca: "", status: "TODOS", prazo: "TODOS", mud: "TODOS", transp: "TODOS", wms: "TODOS", corte: false, canais: null, centros: null, ord: "idade", dir: -1, pag: 0 },
+  vis: { canais: [], centros: [], ordem: "fluxo", wms: null },   // filtros próprios da Visão (etapas e lead time)
 };
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -140,7 +141,9 @@ function prepara(dash) {
     mudResumo: dash.comparativo ? objs(dash.comparativo.resumo) : [],
     mudMatriz: dash.comparativo ? objs(dash.comparativo.matriz) : [],
     transf: dash.transferencias ? objs(dash.transferencias) : [],
+    etapaPrazo: dash.etapa_prazo ? objs(dash.etapa_prazo) : [],
   };
+  T.etapaFonte = montaEtapaFonte();
   const ref = dtBR(dash.meta.data_extracao).getTime();
   for (const p of [...T.pedidos, ...T.transf]) {
     p.idade = (ref - dtBR(refDe(p)).getTime()) / 3600e3;
@@ -442,7 +445,7 @@ function linhas(cont, { xs, rotX, series, formatoY = fmt, nomeX = (x) => x, maxY
 }
 
 // ============================================================ VISÃO GERENCIAL
-function kpi({ rotulo, valor, det = "", hero = false, delta = null, acao = null }) {
+function kpi({ rotulo, valor, det = "", hero = false, delta = null, acao = null, sev = null, dica = "" }) {
   let d = "";
   if (delta) {
     const { v, bomSeSobe, rot, fmtV = (x) => nf.format(x) } = delta;
@@ -452,8 +455,8 @@ function kpi({ rotulo, valor, det = "", hero = false, delta = null, acao = null 
       d = `<span class="delta ${cls}">${seta} ${v > 0 ? "+" : ""}${fmtV(v)}</span> ${rot}`;
     }
   }
-  const abre = acao ? `<div class="kpi ${hero ? "hero" : ""} clicavel" role="button" tabindex="0" data-acao="${acao}"` : `<div class="kpi ${hero ? "hero" : ""}"`;
-  return `${abre}><div class="rotulo">${rotulo}</div><div class="valor">${valor}</div><div class="det">${d || det}</div></div>`;
+  const attrs = `class="kpi ${hero ? "hero" : ""} ${acao ? "clicavel" : ""}"${sev ? ` data-sev="${sev}"` : ""}${dica ? ` title="${esc(dica)}"` : ""}${acao ? ` role="button" tabindex="0" data-acao="${acao}"` : ""}`;
+  return `<div ${attrs}><div class="rotulo">${rotulo}${dica ? `<span class="ajuda" aria-hidden="true">?</span>` : ""}</div><div class="valor">${valor}</div><div class="det">${d || det}</div></div>`;
 }
 
 function anteriorHistorico() {
@@ -482,46 +485,41 @@ function renderVisao() {
   const totDia = (ev, dia) => soma(filtra(T.series).filter((r) => r.evento === ev && r.data === dia), "pedidos");
   const ant = anteriorHistorico();
   const rotAnt = ant ? `vs. base de ${fmtDataHora(ant.quando)}` : "";
-  const lt = leadSel().find((l) => l.etapa.startsWith("Total"));
-  const rotHora = `vs. ontem até ${T.horaRef}h`;
   const abertos = filtra(T.pedidos).filter((p) => SIT_ABERTAS.includes(p["Situação prazo"]));
-  const atrasados = abertos.filter((p) => p["Situação prazo"] === "Atrasado").length;
-  const emRisco = abertos.filter((p) => p["Situação prazo"] === "Em risco").length;
+  const semLista = !S.dash.pedidos_abertos;
+  const fonte = filtra(T.etapaFonte).filter((r) => SIT_ABERTAS.includes(r.situacao));
+  const cont = (sit) => soma(fonte.filter((r) => r.situacao === sit), "pedidos");
+  const atrasados = cont("Atrasado"), emRisco = cont("Em risco"), naoFat = atrasados + emRisco + cont("No prazo");
   const sla7 = pctPrazo(0, 7), slaAnt = pctPrazo(7, 7);
+  const h = T.horaRef;
+  const vsOntem = (ev) => {
+    const hj = ateHora(ev, T.hoje), on = ateHora(ev, T.ontem);
+    return { v: hj - on, bomSeSobe: true, rot: `vs. ${fmt(on)} ontem até ${h}h` };
+  };
 
   $("#kpis").innerHTML = [
-    kpi({ rotulo: "Em operação (etapas 1–4)", valor: fmt(backlog), hero: true, det: "pedidos ainda não faturados",
-      delta: ant ? { v: backlog - ant.op, bomSeSobe: false, rot: rotAnt } : null }),
+    kpi({ rotulo: "Em operação", valor: fmt(backlog), hero: true, det: "pedidos nas etapas 1 a 4, ainda não faturados",
+      delta: ant ? { v: backlog - ant.op, bomSeSobe: false, rot: rotAnt } : null,
+      dica: "Pedidos que já entraram no WMS e ainda não foram faturados (etapas 1 a 4). A variação compara com a base anterior importada." }),
+    kpi({ rotulo: "Atrasados agora", valor: semLista && !T.etapaPrazo.length ? "–" : fmt(atrasados), sev: atrasados > 0 ? "late" : "ok", acao: "atrasados",
+      det: `${fmt(emRisco)} em risco · ${fmt(naoFat)} não faturados no total`,
+      dica: "Pedidos não faturados que já passaram do prazo do canal. Em risco: já consumiram 75% do prazo. Clique para abrir a lista." }),
+    kpi({ rotulo: "Faturado aguardando coleta", valor: fmt(coleta), det: "etapa 5 · faturados que a transportadora ainda não coletou",
+      delta: ant ? { v: coleta - ant.col, bomSeSobe: false, rot: rotAnt } : null,
+      dica: "Pedidos faturados esperando a coleta da transportadora (etapa 5). Detalhe por transportadora na aba Transportadoras." }),
+    kpi({ rotulo: "Faturados hoje", valor: fmt(totDia("Faturados", T.hoje)), delta: vsOntem("Faturados"),
+      dica: "Pedidos faturados desde 00:00 de hoje. A variação compara com ontem até a mesma hora." }),
+    kpi({ rotulo: "Expedidos hoje", valor: fmt(totDia("Expedidos", T.hoje)), delta: vsOntem("Expedidos"),
+      dica: "Pedidos expedidos desde 00:00 de hoje. A variação compara com ontem até a mesma hora." }),
     kpi({ rotulo: "Faturado no prazo · 7 dias", valor: fmtPct(sla7.pct),
       det: sla7.n ? `${fmt(sla7.ok)} de ${fmt(sla7.n)} faturados${sla7.completa ? "" : ` (desde ${fmtDiaCurto(sla7.desde)})`}` : "base ainda curta para medir o prazo",
       delta: sla7.n && slaAnt.n && slaAnt.completa ? { v: (sla7.pct - slaAnt.pct) * 100, bomSeSobe: true, rot: "vs. 7 dias anteriores",
-        fmtV: (x) => `${nf1.format(x)} p.p.` } : null }),
-    kpi({ rotulo: "Atrasados agora", valor: fmt(atrasados), det: `${fmt(emRisco)} em risco · ${fmt(abertos.length)} não faturados` }),
-    kpi({ rotulo: "Faturado aguardando coleta", valor: fmt(coleta), det: "etapa 5",
-      delta: ant ? { v: coleta - ant.col, bomSeSobe: false, rot: rotAnt } : null }),
-    kpi({ rotulo: "Faturados hoje", valor: fmt(totDia("Faturados", T.hoje)),
-      delta: { v: ateHora("Faturados", T.hoje) - ateHora("Faturados", T.ontem), bomSeSobe: true, rot: rotHora } }),
-    kpi({ rotulo: "Expedidos hoje", valor: fmt(totDia("Expedidos", T.hoje)),
-      delta: { v: ateHora("Expedidos", T.hoje) - ateHora("Expedidos", T.ontem), bomSeSobe: true, rot: rotHora } }),
+        fmtV: (x) => `${nf1.format(x)} p.p.` } : null,
+      dica: "Parte dos pedidos faturados nos últimos 7 dias que foi faturada dentro do prazo do canal, contado da data de referência." }),
   ].join("");
+  $("#kpis").removeAttribute("aria-busy");
 
-  // etapas por canal
-  const canais = S.dash.regras.ordem_canais.filter((c) => S.filtros.canal === "TODOS" || c === S.filtros.canal);
-  barrasH($("#g-etapas"), {
-    cats: st,
-    series: canais.map((c) => ({ nome: NOME_CANAL[c] || c, cor: CORES_CANAL[c],
-      valores: st.map((s) => soma(status.filter((r) => r.Canal === c && r.status === s), "pedidos")) })),
-  });
-
-  // prazo por etapa (etapas 1–4)
-  const pz = S.dash.regras.prazos_faturamento_horas || {};
-  $("#g-prazo-sub").textContent = `Pedidos ainda não faturados · prazo ${Object.entries(pz).map(([c, h]) => `${NOME_CANAL[c] || c} ${h}h`).join(" · ")}`;
-  if (!S.dash.pedidos_abertos) $("#g-prazo").innerHTML = `<div class="vazio">Lista de pedidos não publicada (configuração de privacidade).</div>`;
-  else barrasH($("#g-prazo"), {
-    cats: st.slice(0, 4),
-    series: SIT_ABERTAS.map((sit) => ({ nome: sit, cor: SIT_COR[sit],
-      valores: st.slice(0, 4).map((s) => abertos.filter((p) => p["Status Cockpit"] === s && p["Situação prazo"] === sit).length) })),
-  });
+  renderEtapas();
   renderSla();
   renderMudou();
 
@@ -539,17 +537,200 @@ function renderVisao() {
   $("#g-fluxo-sub").textContent = `Pedidos por dia de cada evento, últimos ${dias.length} dias (hoje parcial, até ${T.horaRef}h)`;
 
   renderRitmo();
-
-  // lead time
-  const lead = leadSel();
-  const maxP = Math.max(...lead.map((l) => l.p90 || 0), 1);
-  $("#t-leadtime").innerHTML = `<div class="tabela-wrap"><table class="t"><thead><tr><th>Etapa</th><th class="num">Mediana</th><th class="num">90% em até</th><th class="num">Pedidos</th></tr></thead><tbody>${
-    lead.map((l) => `<tr ${l.etapa.startsWith("Total") ? 'style="font-weight:600"' : ""}><td>${l.etapa}</td>
-      <td class="num"><div class="barra-cel"><span>${fmtHoras(l.mediana)}</span><i style="width:${l.mediana ? Math.max(2, (l.mediana / maxP) * 90) : 0}px"></i></div></td>
-      <td class="num">${fmtHoras(l.p90)}</td><td class="num">${fmt(l.n)}</td></tr>`).join("")}</tbody></table></div>`;
-  const chave = leadChave();
-  $("#lt-sub").textContent = `Pedidos expedidos nos últimos ${S.dash.regras.dias_leadtime} dias · ${chave === "TODOS" ? "todos os canais" : chave}`;
+  renderLeadtime();
 }
+
+// ---------------------------------------------------------------- pedidos em aberto por etapa
+// Fonte: agregado `etapa_prazo` do pipeline; bases publicadas antes dele são reconstruídas da lista de pedidos
+// (ou, sem lista, das contagens por etapa, sem a divisão por prazo).
+function montaEtapaFonte() {
+  if (S.dash.etapa_prazo) return objs(S.dash.etapa_prazo);
+  const abertos = S.dash.regras.status_no_acompanhamento;
+  const m = new Map();
+  const soma1 = (r, sit) => { const k = [r.Canal, r.Centro, r["Depósito"], r.status, sit].join("\u0001"); const o = m.get(k) || { Canal: r.Canal, Centro: r.Centro, "Depósito": r["Depósito"], status: r.status, situacao: sit, pedidos: 0 }; o.pedidos += r.pedidos || 1; m.set(k, o); };
+  if (S.dash.pedidos_abertos) T.pedidos.forEach((p) => soma1({ Canal: p.Canal, Centro: p.Centro, "Depósito": p["Depósito"], status: p["Status Cockpit"] }, p["Situação prazo"] || "Sem situação"));
+  else T.status.filter((r) => abertos.includes(r.status)).forEach((r) => soma1(r, "Sem situação"));
+  return [...m.values()];
+}
+const ETAPA_DICA = {
+  "1": "Importado no WMS, aguardando gerar a onda (inclui pedidos com corte).",
+  "2": "Onda gerada: separação iniciada ou aguardando separação.",
+  "3": "Separação concluída ou em conferência.",
+  "4": "Conferido e enviado para faturamento.",
+  "5": "Faturado, aguardando a coleta da transportadora (não tem prazo de faturamento a cumprir).",
+};
+const ETAPA_CURTA = { "1": "Aguardando gerar a onda", "2": "Onda gerada, em separação", "3": "Separado, em conferência", "4": "Conferido, em faturamento", "5": "Faturado, aguardando coleta" };
+const IC_SEV = {
+  late: `<svg viewBox="0 0 10 10" aria-hidden="true"><path d="M5 1 9.5 9h-9z" fill="currentColor"/></svg>`,
+  risk: `<svg viewBox="0 0 10 10" aria-hidden="true"><rect x="1.2" y="1.2" width="7.6" height="7.6" rx="1.5" transform="rotate(45 5 5)" fill="currentColor"/></svg>`,
+  ok: `<svg viewBox="0 0 10 10" aria-hidden="true"><circle cx="5" cy="5" r="4" fill="currentColor"/></svg>`,
+};
+function filtroVisaoTxt() {
+  const p = [...(S.ped.canais || []).map((c) => NOME_CANAL[c] || c), ...(S.ped.centros || [])];
+  return p.length ? p.join(" + ") : "";
+}
+function renderEtapas() {
+  const regras = S.dash.regras, st = regras.status_no_acompanhamento;
+  const base = filtra(T.etapaFonte);
+  const canaisOpc = regras.ordem_canais.filter((c) => base.some((r) => r.Canal === c));
+  S.vis.canais = S.vis.canais.filter((c) => canaisOpc.includes(c));
+  const doCanal = base.filter((r) => !S.vis.canais.length || S.vis.canais.includes(r.Canal));
+  const centrosOpc = [...new Set(doCanal.map((r) => r.Centro))].sort();
+  S.vis.centros = S.vis.centros.filter((c) => centrosOpc.includes(c));
+  const dados = doCanal.filter((r) => !S.vis.centros.length || S.vis.centros.includes(r.Centro));
+  const cCentro = base.filter((r) => !S.vis.centros.length || S.vis.centros.includes(r.Centro));
+
+  const chipCanal = (c) => `<button type="button" class="chip" data-fc="${esc(c)}" aria-pressed="${S.vis.canais.includes(c)}"><i style="background:${CORES_CANAL[c] || "var(--axis)"}"></i>${esc(NOME_CANAL[c] || c)}<small>${fmt(soma(cCentro.filter((r) => r.Canal === c), "pedidos"))}</small></button>`;
+  const chipCentro = (z) => `<button type="button" class="chip" data-fz="${esc(z)}" aria-pressed="${S.vis.centros.includes(z)}">${esc(z)}<small>${fmt(soma(doCanal.filter((r) => r.Centro === z), "pedidos"))}</small></button>`;
+  const algum = S.vis.canais.length || S.vis.centros.length;
+  $("#etapas-filtros").innerHTML =
+    `<div class="grupo" role="group" aria-label="Filtrar etapas por canal"><span class="chips-rot">Canal</span>${canaisOpc.map(chipCanal).join("")}</div>` +
+    `<div class="grupo" role="group" aria-label="Filtrar etapas por centro"><span class="chips-rot">Centro</span>${centrosOpc.map(chipCentro).join("") || `<span class="nota">sem centros</span>`}${algum ? `<button type="button" class="chip limpar" data-limpa="1">Limpar filtros</button>` : ""}</div>`;
+  $$("#etapas-ordem button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.ordem === S.vis.ordem));
+
+  let lin = st.map((s, i) => {
+    const r = dados.filter((x) => x.status === s);
+    const n = (sit) => soma(r.filter((x) => x.situacao === sit), "pedidos");
+    const tot = soma(r, "pedidos"), late = n("Atrasado"), risk = n("Em risco"), ok = n("No prazo");
+    const porCanal = regras.ordem_canais.map((c) => { const rc = r.filter((x) => x.Canal === c); return { c, tot: soma(rc, "pedidos"), late: soma(rc.filter((x) => x.situacao === "Atrasado"), "pedidos") }; }).filter((x) => x.tot);
+    return { s, i, tot, late, risk, ok, fora: n("Faturado fora do prazo"), porCanal, prazo: i < 4 };
+  });
+  const maxTot = Math.max(...lin.map((l) => l.tot), 1);
+  const topo = lin.filter((l) => l.prazo && (l.late || l.risk)).sort((a, b) => b.late - a.late || b.risk - a.risk)[0];
+  if (S.vis.ordem === "urgencia") lin = [...lin].sort((a, b) => b.late - a.late || b.risk - a.risk || b.tot - a.tot);
+  const totGeral = lin.reduce((a, l) => a + l.tot, 0), lateGeral = lin.reduce((a, l) => a + l.late, 0), riskGeral = lin.reduce((a, l) => a + l.risk, 0);
+  const pz = regras.prazos_faturamento_horas || {};
+  $("#g-etapas-sub").textContent = `${fmt(totGeral)} pedidos · ${fmt(lateGeral)} atrasados · ${fmt(riskGeral)} em risco · prazo ${Object.entries(pz).filter(([c]) => canaisOpc.includes(c)).map(([c, h]) => `${NOME_CANAL[c] || c} ${h}h`).join(" · ")}`;
+
+  const linha = (l) => {
+    const urg = topo && topo.s === l.s;
+    const outros = Math.max(l.tot - l.late - l.risk - l.ok, 0);
+    const seg = l.prazo
+      ? [[l.late, "var(--sev-late)", "Atrasado"], [l.risk, "var(--sev-risk)", "Em risco"], [l.ok, "var(--sev-ok)", "No prazo"], [outros, "var(--axis)", "Sem data de referência"]]
+      : [[l.tot, "var(--a2)", "Aguardando coleta"]];
+    const larg = (l.tot / maxTot) * 100;
+    const segs = seg.filter(([n]) => n > 0).map(([n, cor]) => `<i style="width:${(n / (l.tot || 1)) * 100}%;background:${cor}"></i>`).join("");
+    const chips = !l.tot ? `<span class="sev sev-nada">sem pedidos</span>` : l.prazo
+      ? [l.late ? `<button type="button" class="sev sev-late" data-etapa="${esc(l.s)}" data-sit="Atrasado" title="Ver os ${fmt(l.late)} pedidos atrasados desta etapa">${IC_SEV.late}${fmt(l.late)} atrasado${l.late > 1 ? "s" : ""}</button>` : "",
+         l.risk ? `<button type="button" class="sev sev-risk" data-etapa="${esc(l.s)}" data-sit="Em risco" title="Ver os ${fmt(l.risk)} pedidos em risco desta etapa">${IC_SEV.risk}${fmt(l.risk)} em risco</button>` : "",
+         l.ok ? `<button type="button" class="sev sev-ok" data-etapa="${esc(l.s)}" data-sit="No prazo" title="Ver os ${fmt(l.ok)} pedidos no prazo desta etapa">${IC_SEV.ok}${fmt(l.ok)} no prazo</button>` : ""].join("")
+      : (l.fora ? `<span class="sev" title="Faturados depois do prazo do canal">${fmt(l.fora)} faturados fora do prazo</span>` : `<span class="sev sev-nada">aguardando coleta</span>`);
+    const tipo = `<b>${esc(l.s)}</b>${l.porCanal.map((x) => linhaTip(CORES_CANAL[x.c], NOME_CANAL[x.c] || x.c, `${fmt(x.tot)}${l.prazo && x.late ? ` · ${fmt(x.late)} atras.` : ""}`)).join("")}${linhaTip("", "Total da etapa", fmt(l.tot))}`;
+    return `<li class="etapa${urg ? " urgente" : ""}" data-tip="${esc(tipo)}">
+      <button type="button" class="etapa-nome" data-etapa="${esc(l.s)}" title="${esc(ETAPA_DICA[l.i + 1] || "")} Abrir a lista de pedidos desta etapa.">
+        ${urg ? `<span class="selo">${l.late ? "Mais atrasados" : "Mais em risco"}</span>` : ""}<b>${esc(l.s)}</b><small>${esc(ETAPA_CURTA[l.i + 1] || "")}</small>
+      </button>
+      <button type="button" class="etapa-barra" data-etapa="${esc(l.s)}" aria-label="${esc(`${l.s}: ${fmt(l.tot)} pedidos, ${fmt(l.late)} atrasados, ${fmt(l.risk)} em risco. Abrir a lista`)}">
+        <span class="etapa-trilho"><span class="etapa-fill" style="width:${Math.max(larg, l.tot ? 1.5 : 0)}%">${segs}</span></span><span class="etapa-total">${fmt(l.tot)}</span>
+      </button>
+      <div class="etapa-sev">${chips}</div></li>`;
+  };
+  $("#g-etapas").innerHTML = totGeral || algum
+    ? `<ol class="etapas">${lin.map(linha).join("")}</ol><div class="etapas-leg"><span><i style="background:var(--sev-late)"></i>Atrasado: passou do prazo do canal</span><span><i style="background:var(--sev-risk)"></i>Em risco: consumiu ${Math.round((regras.prazo_risco_pct ?? 0.75) * 100)}% do prazo</span><span><i style="background:var(--sev-ok)"></i>No prazo</span><span><i style="background:var(--a2)"></i>Aguardando coleta (etapa 5)</span></div>`
+    : `<div class="vazio">Nenhum pedido em aberto para este filtro.</div>`;
+}
+(() => {
+  const raiz = $("#c-etapas");
+  raiz.addEventListener("click", (e) => {
+    const fc = e.target.closest("[data-fc]"), fz = e.target.closest("[data-fz]"), li = e.target.closest("[data-limpa]"), od = e.target.closest("[data-ordem]"), et = e.target.closest("[data-etapa]");
+    const alterna = (arr, v) => (arr.includes(v) ? arr.filter((x) => x !== v) : [...arr, v]);
+    if (fc) S.vis.canais = alterna(S.vis.canais, fc.dataset.fc);
+    else if (fz) S.vis.centros = alterna(S.vis.centros, fz.dataset.fz);
+    else if (li) S.vis = { ...S.vis, canais: [], centros: [] };
+    else if (od) S.vis.ordem = od.dataset.ordem;
+    else if (et) { abrePedidosEtapa(et.dataset.etapa, et.dataset.sit || "TODOS", true); return; }
+    else return;
+    renderEtapas();
+    const foco = fc ? `[data-fc="${CSS.escape(fc.dataset.fc)}"]` : fz ? `[data-fz="${CSS.escape(fz.dataset.fz)}"]` : od ? `[data-ordem="${od.dataset.ordem}"]` : null;
+    if (foco) { const n = $(foco, raiz); if (n) n.focus(); }   // mantém o foco do teclado após redesenhar
+  });
+  raiz.addEventListener("mousemove", (e) => { const li = e.target.closest("li[data-tip]"); if (li) mostraTip(li.dataset.tip, e); else escondeTip(); });
+  raiz.addEventListener("mouseleave", escondeTip);
+})();
+function abrePedidosEtapa(etapa = "TODOS", prazo = "TODOS", doFiltroVisao = false) {
+  Object.assign(S.ped, { busca: "", status: etapa, prazo, mud: "TODOS", transp: "TODOS", wms: "TODOS", corte: false, pag: 0,
+    canais: doFiltroVisao && S.vis.canais.length ? [...S.vis.canais] : null, centros: doFiltroVisao && S.vis.centros.length ? [...S.vis.centros] : null });
+  $("#ped-busca").value = "";
+  $('.abas button[data-aba="pedidos"]').click();
+}
+$("#kpis").addEventListener("click", (e) => { if (e.target.closest('[data-acao="atrasados"]')) abrePedidosEtapa("TODOS", "Atrasado"); });
+$("#kpis").addEventListener("keydown", (e) => { if ((e.key === "Enter" || e.key === " ") && e.target.closest('[data-acao="atrasados"]')) { e.preventDefault(); abrePedidosEtapa("TODOS", "Atrasado"); } });
+
+// ---------------------------------------------------------------- lead time por etapa, com filtro de Status WMS
+// Recalculado no navegador a partir de `leadtime_status` (um registro por pedido, tempos em minutos):
+// mediana e p90 não se somam entre grupos. Mesma conta do pipeline (recalcular_leadtime): descarta tempos
+// negativos e usa interpolação linear nos quantis.
+function quantil(ord, q) {
+  if (!ord.length) return null;
+  const pos = (ord.length - 1) * q, i = Math.floor(pos);
+  return i + 1 < ord.length ? ord[i] + (ord[i + 1] - ord[i]) * (pos - i) : ord[i];
+}
+function statsMin(vals) {
+  const v = vals.filter((x) => x != null && x >= 0).sort((a, b) => a - b);
+  return v.length ? { n: v.length, mediana: quantil(v, 0.5) / 60, p90: quantil(v, 0.9) / 60 } : { n: 0, mediana: null, p90: null };
+}
+const LT_DICA = {
+  "Referência → Onda": "Da data de referência do pedido (E-commerce: emissão · Lojas/Garantia: cadastro) até Onda Gerada em",
+  "Onda → Separado": "De Onda Gerada em até Separado em",
+  "Separado → Conferido": "De Separado em até Conferido em",
+  "Conferido → Faturado": "De Conferido em até Faturado em",
+  "Faturado → Expedido": "De Faturado em até Expedido em",
+  "Total (Referência → Expedido)": "Da data de referência até Expedido em (só pedidos já expedidos)",
+};
+function leadChave() {
+  if (S.filtros.deposito !== "TODOS") return S.filtros.deposito;
+  if (S.filtros.canal !== "TODOS") return S.filtros.canal;
+  return "TODOS";
+}
+const leadSel = () => S.dash.leadtime.filter((l) => l.chave === leadChave());
+function renderLeadtime() {
+  const lt = S.dash.leadtime_status, dias = S.dash.regras.dias_leadtime;
+  let etapas, rows, resumo, filtros = "";
+  if (!lt) {   // base publicada antes do recorte por Status WMS: tabela fixa de expedidos
+    $("#lt-filtros").hidden = true;
+    etapas = leadSel(); rows = null;
+    resumo = `Pedidos expedidos nos últimos ${dias} dias · ${leadChave() === "TODOS" ? "todos os canais" : leadChave()}. O filtro por Status WMS aparece na próxima base processada.`;
+  } else {
+    $("#lt-filtros").hidden = false;
+    const d = lt.dims, g = S.filtros;
+    const noEscopo = lt.rows.filter((r) => (g.canal === "TODOS" || d.Canal[r[0]] === g.canal) && (g.centro === "TODOS" || d.Centro[r[1]] === g.centro) && (g.deposito === "TODOS" || d["Depósito"][r[2]] === g.deposito));
+    const cont = new Map(); noEscopo.forEach((r) => cont.set(r[3], (cont.get(r[3]) || 0) + 1));
+    const ordemEtapa = Object.keys(S.dash.regras.status_cockpit);
+    const lista = [...cont.keys()].sort((a, b) => ordemEtapa.indexOf(d.etapa_status_wms[a]) - ordemEtapa.indexOf(d.etapa_status_wms[b]) || cont.get(b) - cont.get(a));
+    if (S.vis.wms === null) S.vis.wms = d["Status WMS"].includes("EXPEDIDO") ? ["EXPEDIDO"] : [];
+    S.vis.wms = S.vis.wms.filter((w) => lista.some((i) => d["Status WMS"][i] === w));
+    const sel = new Set(S.vis.wms);
+    rows = noEscopo.filter((r) => !sel.size || sel.has(d["Status WMS"][r[3]]));
+    filtros = `<div class="grupo" role="group" aria-label="Filtrar lead time por Status WMS"><span class="chips-rot">Status WMS</span>
+      <button type="button" class="chip" data-wtodos="1" aria-pressed="${!sel.size}" title="Considerar pedidos em qualquer status">Todos<small>${fmt(noEscopo.length)}</small></button>
+      ${lista.map((i) => { const w = d["Status WMS"][i]; return `<button type="button" class="chip" data-w="${esc(w)}" aria-pressed="${sel.has(w)}" title="${esc(`Etapa ${String(d.etapa_status_wms[i]).split(".")[0]} · ${d.etapa_status_wms[i]}`)}">${esc(w)}<small>${fmt(cont.get(i))}</small></button>`; }).join("")}</div>`;
+    etapas = lt.etapas.map((nome, k) => ({ etapa: nome, ...statsMin(rows.map((r) => r[4 + k])) }));
+    resumo = `${fmt(rows.length)} pedidos · ${sel.size ? [...sel].join(", ") : "todos os status"} · universo: pedidos em aberto e expedidos nos últimos ${dias} dias${g.canal !== "TODOS" ? ` · ${NOME_CANAL[g.canal] || g.canal}` : ""}${g.centro !== "TODOS" ? ` · ${g.centro}` : ""}${g.deposito !== "TODOS" ? ` · dep. ${g.deposito}` : ""}`;
+  }
+  $("#lt-filtros").innerHTML = filtros;
+  $("#lt-sub").textContent = lt ? "Tempo entre os registros do WMS, por pedido, nos status escolhidos" : `Pedidos expedidos nos últimos ${dias} dias`;
+  const passos = etapas.filter((l) => !l.etapa.startsWith("Total"));
+  const maxP = Math.max(...passos.map((l) => l.p90 || 0), 1);
+  if (rows && !rows.length) { $("#t-leadtime").innerHTML = `<div class="vazio">Nenhum pedido nos status escolhidos para este filtro.</div>`; return; }
+  const linha = (l) => {
+    const total = l.etapa.startsWith("Total");
+    const barra = total ? "" : `<div class="lt-barra" role="img" aria-label="mediana ${fmtHoras(l.mediana)}, 90% até ${fmtHoras(l.p90)}"><i class="p90" style="width:${l.p90 ? Math.max(2, (l.p90 / maxP) * 100) : 0}%"></i><i class="med" style="width:${l.mediana ? Math.max(1.5, (l.mediana / maxP) * 100) : 0}%"></i></div>`;
+    return `<tr${total ? ' style="font-weight:600"' : ""}><td title="${esc(LT_DICA[l.etapa] || "")}">${esc(l.etapa)}</td><td class="num">${fmtHoras(l.mediana)}</td><td class="num">${fmtHoras(l.p90)}</td><td class="barra-lt">${barra}</td><td class="num">${fmt(l.n)}</td></tr>`;
+  };
+  $("#t-leadtime").innerHTML = `<div class="tabela-wrap"><table class="t lt"><thead><tr><th>Passo</th>
+    <th class="num" title="Metade dos pedidos levou até este tempo">Mediana</th><th class="num" title="9 em cada 10 pedidos levaram até este tempo (percentil 90)">90% em até</th>
+    <th title="Barra clara: 90% em até · barra escura: mediana"><span class="nota">mediana · 90%</span></th><th class="num" title="Pedidos que têm os dois registros do passo">Pedidos</th></tr></thead><tbody>${etapas.map(linha).join("")}</tbody></table></div>
+    <p class="lt-resumo">${esc(resumo)}</p>`;
+}
+$("#c-lead").addEventListener("click", (e) => {
+  const w = e.target.closest("[data-w]"), t = e.target.closest("[data-wtodos]");
+  if (!w && !t) return;
+  if (t) S.vis.wms = [];
+  else S.vis.wms = S.vis.wms.includes(w.dataset.w) ? S.vis.wms.filter((x) => x !== w.dataset.w) : [...S.vis.wms, w.dataset.w];
+  renderLeadtime();
+  const foco = w ? `[data-w="${CSS.escape(w.dataset.w)}"]` : "[data-wtodos]";
+  const n = $(foco, $("#c-lead")); if (n) n.focus();
+});
 
 // % faturado no prazo numa janela de dias contada a partir de hoje (desloc = dias para trás)
 function pctPrazo(desloc, dias) {
@@ -634,17 +815,11 @@ function renderTransicoes(c) {
 }
 $("#mudou-chips").addEventListener("click", (e) => {
   const b = e.target.closest("button[data-mud]"); if (!b) return;
-  Object.assign(S.ped, { busca: "", status: "TODOS", prazo: "TODOS", mud: b.dataset.mud, pag: 0 });
+  Object.assign(S.ped, { busca: "", status: "TODOS", prazo: "TODOS", mud: b.dataset.mud, canais: null, centros: null, pag: 0 });
   $("#ped-busca").value = "";
   $('.abas button[data-aba="pedidos"]').click();
 });
 
-function leadChave() {
-  if (S.filtros.deposito !== "TODOS") return S.filtros.deposito;
-  if (S.filtros.canal !== "TODOS") return S.filtros.canal;
-  return "TODOS";
-}
-const leadSel = () => S.dash.leadtime.filter((l) => l.chave === leadChave());
 function faixasRotulos(f) {
   return [`até ${f[0]}h`, ...f.slice(1).map((v, i) => `${f[i]}–${v}h`), `acima de ${f[f.length - 1]}h`];
 }
@@ -804,7 +979,7 @@ $("#planos").addEventListener("click", (e) => {
   const bc = e.target.closest("button[data-cortes]");
   if (bc) {
     S.filtros = { canal: bc.dataset.cortes, centro: S.filtros.centro, deposito: S.filtros.deposito };
-    Object.assign(S.ped, { busca: "", status: "TODOS", prazo: "TODOS", mud: "TODOS", transp: "TODOS", wms: "TODOS", corte: true, pag: 0 });
+    Object.assign(S.ped, { busca: "", status: "TODOS", prazo: "TODOS", mud: "TODOS", transp: "TODOS", wms: "TODOS", corte: true, canais: null, centros: null, pag: 0 });
     montaFiltros(); $('.abas button[data-aba="pedidos"]').click(); return;
   }
   const tr = e.target.closest("tr[data-pf]");
@@ -993,7 +1168,7 @@ function renderTmix() {
 }
 function abrePedidosDe(transp, etapa = "TODOS", canal = null, centro = null) {
   if (canal) S.filtros = { canal, centro: centro || "TODOS", deposito: "TODOS" };
-  Object.assign(S.ped, { busca: "", status: etapa, prazo: "TODOS", mud: "TODOS", transp, wms: "TODOS", corte: false, pag: 0 });
+  Object.assign(S.ped, { busca: "", status: etapa, prazo: "TODOS", mud: "TODOS", transp, wms: "TODOS", corte: false, canais: null, centros: null, pag: 0 });
   $("#ped-busca").value = "";
   montaFiltros();
   $('.abas button[data-aba="pedidos"]').click();
@@ -1113,6 +1288,7 @@ function pedidosFiltrados() {
     (f.mud === "TODOS" || p["Mudança"] === f.mud) &&
     (f.transp === "TODOS" || (p.Transportadora || "(sem transportadora)") === f.transp) &&
     (f.wms === "TODOS" || p["Status WMS"] === f.wms) &&
+    (!f.canais || f.canais.includes(p.Canal)) && (!f.centros || f.centros.includes(p.Centro)) &&
     (!f.corte || ehCorte(p)) &&
     (!q || [p["Pedido de Venda"], p["Nota Fiscal"], p.Onda, p.Carga, p.Transportadora, p["Status WMS"]].some((v) => String(v ?? "").toUpperCase().includes(q))));
   const k = f.ord;
@@ -1139,7 +1315,7 @@ function renderPedidos() {
   const l = pedidosFiltrados(), porPag = 100, pags = Math.max(1, Math.ceil(l.length / porPag));
   S.ped.pag = Math.min(S.ped.pag, pags - 1);
   const pg = l.slice(S.ped.pag * porPag, (S.ped.pag + 1) * porPag);
-  $("#ped-sub").innerHTML = `${fmt(l.length)} pedidos · idade calculada até a extração (${fmtDataHora(S.dash.meta.data_extracao)}) a partir da <span title="${esc(DICA_REF)}">${ROT_REF}</span>${sapPendentesTexto(S.filtros.canal)}`;
+  $("#ped-sub").innerHTML = `${fmt(l.length)} pedidos · idade calculada até a extração (${fmtDataHora(S.dash.meta.data_extracao)}) a partir da <span title="${esc(DICA_REF)}">${ROT_REF}</span>${sapPendentesTexto(S.filtros.canal)}${filtroVisaoTxt() ? ` · filtro vindo da Visão: <b>${esc(filtroVisaoTxt())}</b> <button type="button" class="link" data-limpa-vis="1">remover</button>` : ""}`;
   const cel = (p, k) => {
     const v = p[k];
     if (k === "limite") return `<td>${prazoPill(p)}</td>`;
@@ -1166,6 +1342,7 @@ function renderPedidos() {
     <tbody>${pg.map((p, i) => `<tr class="clicavel" tabindex="0" data-i="${i}" aria-label="Ver detalhe do pedido ${esc(p["Pedido de Venda"])}">${colsPed.map(([k]) => cel(p, k)).join("")}</tr>`).join("") || `<tr><td colspan="${colsPed.length}" class="vazio">Nenhum pedido encontrado</td></tr>`}</tbody></table></div>
     <div class="pag"><span>Página ${S.ped.pag + 1} de ${pags}</span><div><button class="btn" data-p="-1" ${S.ped.pag === 0 ? "disabled" : ""}>Anterior</button><button class="btn" data-p="1" ${S.ped.pag >= pags - 1 ? "disabled" : ""}>Próxima</button></div></div>`;
 }
+$("#ped-sub").addEventListener("click", (e) => { if (e.target.closest("[data-limpa-vis]")) { S.ped.canais = S.ped.centros = null; S.ped.pag = 0; renderPedidos(); } });
 $("#t-pedidos").addEventListener("click", (e) => {
   const th = e.target.closest("th[data-ord]");
   if (th) { const k = th.dataset.ord; S.ped.dir = S.ped.ord === k ? -S.ped.dir : (["idade", "parado", "Qtde Volume"].includes(k) ? -1 : 1); S.ped.ord = k; renderPedidos(); }
