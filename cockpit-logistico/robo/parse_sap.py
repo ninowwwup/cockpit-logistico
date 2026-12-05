@@ -30,7 +30,8 @@ COLUNAS = {
     ],
 }
 
-# Colunas opcionais que o layout da VL06O deve passar a ter (mantidas se vierem).
+# Colunas opcionais da VL06O: mantidas se vierem, sem aviso. O cockpit usa só Data SM e St.mov.mercadorias
+# (a Data SM é a data da saída de mercadorias; o Incoterm vem da ZSD042).
 EXTRAS_CONHECIDAS = ["Data de criação", "Data efetiva SM", "Incoterms"]
 
 # Conteúdo removido antes de qualquer envio (Nome.1 = transportadora, fica).
@@ -276,10 +277,6 @@ def montar_df(linhas: list[list[str]], tipo: str | None = None, modo_numero: str
     for c in extras:
         if c not in EXTRAS_CONHECIDAS:
             avisos.append(f"Coluna extra mantida: '{c}'.")
-    if tipo == "VL06O":
-        for c in ("Data de criação", "Data efetiva SM", "Incoterms"):
-            if c not in df.columns:
-                avisos.append(f"VL06O sem a coluna '{c}' no layout (segue sem ela).")
     return df, tipo, avisos
 
 
