@@ -511,3 +511,31 @@ table.cub th[data-ord] { cursor: pointer; }
 table.cub td.m3 { font-weight: 600; }
 table.cub tr.tot td { border-top: 2px solid var(--axis); font-weight: 700; }
 @media (max-width: 760px) { .cub-selo { display: none; } }
+
+/* ------------------------------------------------ SAP (ZSD042 e VL06O) */
+.kpi.clicavel { cursor: pointer; text-align: left; font: inherit; color: inherit; }
+.kpi.clicavel:hover { border-color: var(--brand); }
+.kpi.clicavel:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+.sap-canais { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 12px 0; }
+.sap-canal { background: var(--surface-1); border: 1px solid var(--border); border-left: 5px solid var(--axis); border-radius: var(--raio); padding: 12px 14px; box-shadow: var(--shadow); text-align: left; font: inherit; color: inherit; cursor: pointer; }
+.sap-canal:hover, .sap-canal[aria-pressed="true"] { border-color: var(--brand); }
+.sap-canal h3 { font-size: 14px; margin: 0 0 6px; font-weight: 600; }
+.sap-canal .linhas { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; font-size: 12.5px; color: var(--text-secondary); }
+.sap-canal .linhas b { color: var(--text-primary); font-weight: 600; text-align: right; }
+.sap-canal .linhas .pend b { font-size: 18px; }
+.sap-ext { display: grid; grid-template-columns: auto 1fr; gap: 8px 14px; align-items: center; }
+.sap-ext label.check small { color: var(--text-secondary); }
+.sap-datas { display: flex; gap: 8px; }
+.sap-datas label { display: flex; align-items: center; gap: 6px; font-weight: 400; }
+dialog#dlg-sap { width: min(560px, 94vw); }
+.sap-estado { font-size: 13px; display: grid; gap: 6px; }
+.sap-estado:empty { display: none; }
+.sap-estado .passos { display: flex; gap: 6px; flex-wrap: wrap; }
+.sap-estado .passo { padding: 3px 10px; border-radius: 999px; background: var(--surface-2); color: var(--text-secondary); font-size: 12px; }
+.sap-estado .passo.feito { background: color-mix(in srgb, var(--good) 22%, var(--surface-1)); color: var(--text-primary); }
+.sap-estado .passo.ativo { background: var(--brand); color: #fff; font-weight: 600; }
+.sap-estado .passo.erro { background: var(--critical); color: #fff; font-weight: 600; }
+.sap-estado .robo.aviso-robo { color: var(--text-primary); border-left: 3px solid var(--warning); padding-left: 8px; }
+.pill.idade-atencao i { background: var(--warning); } .pill.idade-critica i { background: var(--critical); } .pill.idade-ok i { background: var(--good); }
+th[title], td[title] abbr { cursor: help; }
+@media (max-width: 760px) { .sap-canais { grid-template-columns: 1fr; } .sap-ext { grid-template-columns: 1fr; } }
