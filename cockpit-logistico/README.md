@@ -8,7 +8,7 @@ Painel gerencial publicado no GitHub Pages. A cada nova exportação do Senior W
 
 | Jeito | Quando usar |
 |---|---|
-| **1. Pela própria página** → *Importar base* (ou arrastar o arquivo) | Ver na hora. O tratamento roda no navegador, com o mesmo código Python. Depois, **Publicar para o time** envia a base ao GitHub (precisa de token, ver abaixo). |
+| **1. Pela própria página** → *Importar base* (ou arrastar o arquivo) | Ver na hora. Aceita, em qualquer notebook, o **Acompanhamento Geral**, a **cubagem**, a **ZSD042** e a **VL06O** (`.csv` do robô ou `.xlsx` original do SAP), reconhecidos pelas colunas. **Se o robô do SAP não funcionar, exporte manualmente no SAP e use Importar base.** O tratamento roda no navegador, com o mesmo código Python. Depois, **Publicar para o time** envia a base ao GitHub (precisa de token, ver abaixo). |
 | **2. Pelo site do GitHub** → pasta `data/entrada/` → *Add file › Upload files* | Só com arquivo **já sem a coluna Destinatário** (repositório público: tudo que entra fica no histórico do git). Prefira o jeito 1, que remove os nomes automaticamente. |
 | **3. Local** → `python pipeline/processar.py --arquivo Exportacao_x.csv --build-site _site` | Testes e desenvolvimento. |
 
@@ -49,17 +49,17 @@ Duas exportações do SAP, cruzadas com o WMS pela **Remessa = Pedido de Venda**
 | Base | O que é | Como é reconhecida |
 |---|---|---|
 | **ZSD042** | remessas **liberadas** para embarque e **bloqueadas** para faturamento (Tipo de Lista, Bloq.Fat.Fornecimento, Incoterms, Canal distribuição, Centro/Depósito do SAP, transportadora em `Nome.1`) | colunas `Remessa`, `Tipo de Lista` e `Canal distribuição` |
-| **VL06O** | remessas de saída com o status da saída de mercadorias (SM): `St.mov.mercadorias` C = Concluído, A = Aberto (não faturado), mais `Data SM` (planejada) e o Centro/Depósito da remessa | colunas `Remessa` e `St.mov.mercadorias` |
+| **VL06O** | remessas de saída com o status da saída de mercadorias (SM): `St.mov.mercadorias` C = Concluído, A = Aberto (não faturado), mais `Data SM` (realizada se C, planejada se A) e o Centro/Depósito da remessa | colunas `Remessa` e `St.mov.mercadorias` |
 
 O tipo vem **das colunas**, nunca do nome do arquivo. Entram o `.csv` do robô (`;`, UTF-8 com BOM, decimal com vírgula) e o `.xlsx` original do SAP, por *Importar base* ou arrastando o arquivo, ou em `data/entrada/`. O horário de extração é o número do nome (`SAP_ZSD042_<epoch ms>.csv`); sem ele vale o horário do processamento. No navegador o `.xlsx` usa o `openpyxl`, carregado sob demanda no Pyodide.
 
 **Fora do alarme de atualização:** como a cubagem, o topo mostra em tom neutro *SAP: ZSD042 extraída dd/mm hh:mm · VL06O extraída dd/mm hh:mm*. Não há verde/amarelo/vermelho para elas.
 
 ### Novos status (ZSD042 × WMS)
-Aba **SAP** (*Integração SAP*): cards por canal e lista com remessa, situação, canal, centro/depósito do SAP **e** do WMS, data e hora de criação, idade, transportadora, incoterm e motivo do bloqueio. O **canal** vem do *Canal de distribuição* (24 E-commerce · 40 Lojas · 19 Garantia), não do depósito do WMS; o centro do SAP nem sempre é o do WMS (ex.: SAP B125, WMS B124), e a tabela *Centro e depósito: SAP × WMS* mostra os pares.
+Aba **SAP** (*Integração SAP*): cards por canal e lista com remessa, situação, canal, centro/depósito do SAP **e** do WMS, data e hora de criação da remessa, idade, transportadora, incoterm e motivo do bloqueio. O **canal** vem do *Canal de distribuição* (24 E-commerce · 40 Lojas · 19 Garantia), não do depósito do WMS; o centro do SAP nem sempre é o do WMS (ex.: SAP B125, WMS B124), e a tabela *Centro e depósito: SAP × WMS* mostra os pares.
 
 - **0. Pendente de integração no WMS**: remessa da lista *Liberadas* que **não está** no WMS (nem na base principal, nem nas transferências).
-- **Fora do período da base WMS**: remessa liberada criada **antes do início da base do WMS** (a menor *Cadastrada em*): não dá para dizer se faltou integrar, então **não conta como pendente**.
+- **Fora do período da base WMS**: remessa liberada criada **antes do início da base do WMS** (a menor *Data referência* do canal da remessa, ver abaixo): não dá para dizer se faltou integrar, então **não conta como pendente**.
 - **Bloqueada no SAP**: remessa da lista *Bloqueadas*, com o motivo (*Bloq.Fat.Fornecimento*). Basta um item bloqueado.
 - **Integrada no WMS**: liberada e já no WMS (só entra na contagem).
 
@@ -67,12 +67,12 @@ As pendências aparecem também numa linha abaixo de cada dinâmica (Acompanhame
 
 ### Transferências × VL06O
 Aba **Transferências** (transportadora O PROPRIO), cruzada com a VL06O pela remessa:
-- colunas **SM (VL06O)** (C → *Concluído*, A → *Aberto (não faturado)*, sem remessa → *Sem VL06O*), **Data SM** (planejada), **Saída Mercads.**, **Remessa criada**, **Incoterm** e **Destino (VL06O)**; no lugar de *Destinatário* e *Onda* a lista mostra a **Carga** (vem do WMS);
-- cards **Concluídas × Pendentes** (SM C × A, e quantas estão sem VL06O) e **Transferências FOB** (clique: abre a lista só com as FOB, ordenada pela data de criação, e há filtro de Incoterm);
+- colunas **SM (VL06O)** (C → *Concluído*, A → *Aberto (não faturado)*, sem remessa → *Sem VL06O*), **Data SM**, **Saída Mercads.**, **Incoterm** e **Destino (VL06O)**; no lugar de *Destinatário* e *Onda* a lista mostra a **Carga** (vem do WMS);
+- cards **Concluídas × Pendentes** (SM C × A, e quantas estão sem VL06O) e **Transferências FOB** (clique: abre a lista só com as FOB, ordenada pela Data SM, e há filtro de Incoterm);
 - *Por origem* mostra também o centro/depósito da VL06O de cada remessa (origem → destino);
 - **Exportar CSV** leva a lista filtrada inteira (`;`, UTF-8 com BOM, datas dd/mm/aaaa).
 
-O layout atual da VL06O **ainda não traz** *Data de criação*, *Data efetiva SM* nem *Incoterms*. O código usa essas colunas **se existirem** (`Data efetiva SM`/`Saída merc.`, `Data de criação`/`Criado em`, `Incoterms`); enquanto faltam, *Saída Mercads.* fica vazia (com a explicação no cabeçalho), a data de criação vem da ZSD042 e o **FOB vem do Incoterm da ZSD042, pela Remessa**. A VL06O só cobre a faixa de *Data SM* pedida: transferências fora dela ficam *Sem VL06O*.
+Na VL06O o cockpit usa só **`St.mov.mercadorias`** (status) e **`Data SM`** (data da saída de mercadorias): com status **C** (concluído), a *Data SM* vale como **Saída Mercads.** (data efetiva); com **A** (aberto) a *Data SM* é só a data **planejada** e *Saída Mercads.* fica vazia. Não é preciso incluir *Data de criação*, *Data efetiva SM* nem *Incoterms* no layout da VL06O (se vierem, são ignoradas, sem aviso): o **FOB vem do Incoterm da ZSD042, pela Remessa**. A VL06O só cobre a faixa de *Data SM* pedida: transferências fora dela ficam *Sem VL06O*.
 
 ### Pedir a extração pelo painel (cockpit → robô)
 Botão **Extração SAP** (junto de Importar base, só no computador): escolha **De/Até** da ZSD042 (data de criação; padrão: últimos 7 dias até hoje) e da VL06O (data planejada da SM; padrão: de hoje a hoje + 7 dias) e clique em **Solicitar extração**. Os últimos intervalos ficam lembrados no navegador. O painel usa o mesmo token do *Publicar para o time* e grava:
@@ -97,7 +97,7 @@ Parâmetros em `config/regras.json › sap` (canais, rótulos dos status, margem
 2. Separa **centro** e **depósito** de `Classificação Tipo Pedido` (`B124_B110 - MIDEA` → centro B124, depósito B110).
 3. Define o canal pelo depósito: **E-commerce** B110/B149 · **Lojas** B114/B130 · **Garantia** B412/B413/B416. Qualquer outro depósito é removido (e aparece no painel de qualidade).
 4. Converte o status do WMS no status do cockpit (1. Importado/Gerar Onda … 7. Cancelado).
-5. A dinâmica *Acompanhamento Geral* conta pedidos de venda por **data de cadastro** × status 1 a 5 (sem expedidos e cancelados).
+5. Deriva a coluna **Data referência** por canal (`data_referencia_por_canal`): **E-commerce = `Emitido em`** (só a data; idade e prazo contam de **00:00** daquele dia) · **Lojas e Garantia = `Cadastrada em`** (data e hora). Se um pedido de E-commerce vem sem `Emitido em`, usa `Cadastrada em`, e a quantidade aparece no painel de **Qualidade**. Ela é a data inicial de tudo: dinâmica *Acompanhamento Geral* (pedidos de venda por data de referência × status 1 a 5, sem expedidos e cancelados), idade/aging, prazo e % no prazo, lead time (*Referência → Onda*, *Total*), comparativo entre bases e a janela de cobertura do SAP (por canal). Os eventos *Cadastrados* (séries e ritmo por hora) seguem a hora real de `Cadastrada em`.
 
 Ao alterar as regras, o GitHub reprocessa sozinho a última base crua com as regras novas.
 
@@ -124,12 +124,21 @@ data/publicado/sap.json       ZSD042 e VL06O cruzadas com a última base princip
 data/solicitacoes/            pedido de extração do painel e status do robô (não dispara o workflow)
 ```
 
-### Token para o botão "Publicar para o time"
-GitHub › Settings › Developer settings › **Fine-grained tokens** › *Generate new token*
-- Repository access: **Only select repositories** → este repositório
-- Permissions: **Contents → Read and write**
+### Publicar para o time e configurar um notebook
+Depois de **Publicar para o time** a página mostra *Publicado para todos ✓ — o painel do time atualiza em ~2 min* e acompanha (a cada 15 s, por até 10 min) o `data/*.json` publicado; quando a base nova aparece lá, o aviso vira *Painel do time atualizado ✓*. Se não aparecer em 10 min, o aviso manda conferir a aba *Actions* do GitHub.
 
-O token fica salvo só no navegador de quem publica.
+#### Configurar um notebook do time
+1. **Quem administra** cria o token: GitHub › Settings › Developer settings › **Fine-grained tokens** › *Generate new token*.
+   - Repository access: **Only select repositories** → só este repositório
+   - Permissions: **Contents → Read and write** (nada mais)
+   - **Expiration:** defina um prazo (ex.: 90 dias) e anote a data para renovar.
+2. No computador do administrador, abra *Publicar para o time › colar token manualmente* uma vez (ou use um notebook já configurado).
+3. Com o notebook configurado, *Publicar para o time › **Gerar link da equipe*** monta o link `https://…/#equipe=…` e o copia. **Envie só no grupo interno do time: quem tiver este link consegue publicar no cockpit.**
+4. Em cada notebook novo, basta **abrir o link da equipe uma vez**. A página valida o token no GitHub, guarda token e repositório **só no navegador** (`localStorage`), apaga o `#equipe=…` da barra de endereço na hora e mostra *Este notebook está configurado para publicar para o time ✓*. O link vai no fragmento (`#`), que o navegador **nunca envia** a servidor algum. Link inválido ou vencido: *Link da equipe inválido ou expirado — peça um novo link*.
+5. **Remover:** *Publicar para o time › Remover configuração deste notebook* apaga o token daquele navegador.
+6. **Revogar ou trocar o token (rotação):** gere um **novo token** (passo 1), gere um **novo link da equipe** e envie ao time; depois **revogue o token antigo** no GitHub. O link antigo deixa de funcionar na hora (a validação falha) e quem já abriu precisa abrir o link novo.
+
+Sem configuração, o botão *Enviar base* avisa *Abra o link da equipe uma vez neste notebook (peça no grupo do time)*; o plano B é *colar token manualmente*. O botão *Extração SAP* usa o mesmo token e repositório.
 
 ## Privacidade (repositório público)
 - **Nome de cliente nunca vai para o GitHub.** O botão *Publicar para o time* esvazia a coluna `Destinatário` no próprio navegador antes de enviar, e o processamento faz o mesmo por segurança (`privacidade.anonimizar_destinatario_na_bruta`).
