@@ -124,7 +124,7 @@ def test_anonimizacao(tmp_path):
     assert bruto["Preço crédito"].iloc[0] == "-26891,92"
 
 
-def test_parse_vl06o_com_aviso_de_colunas_faltando(tmp_path):
+def test_parse_vl06o_sem_colunas_opcionais_nao_avisa(tmp_path):
     cab = P.COLUNAS["VL06O"]
     lin = ["8007022074", "1006554474", "B101", "B114", "999001", "CLIENTETESTE", "136,000", "00011583", "40",
            "PCASAGRANDE", "GAS R22", "000010", "08.12.2026", "KG", "C", "C", "C"]
@@ -134,7 +134,7 @@ def test_parse_vl06o_com_aviso_de_colunas_faltando(tmp_path):
     assert tipo == "VL06O" and df["Item"].iloc[0] == "10" and df["Data SM"].iloc[0] == "08/12/2026"
     assert df["Qtd.remessa"].iloc[0] == "136"
     assert (df["Recebedor mercadoria"] == "").all() and (df["Criado por"] == "").all()
-    assert any("Data efetiva SM" in a for a in avisos)
+    assert avisos == []        # Data de criação, Data efetiva SM e Incoterms não são mais esperadas na VL06O
 
 
 def test_csv_utf8_bom_e_nome(tmp_path):
