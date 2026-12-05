@@ -83,10 +83,9 @@
   },
 
   "sanidade_base": {
-    "_comentario": "Base principal PARCIAL (exportação interrompida ou com filtro errado) não substitui o painel publicado: fica no histórico e o painel avisa que manteve a base anterior. Parcial = menos de 'minimo_pct_linhas_anterior' das linhas da base anterior, ou janela de datas começando mais de 'max_atraso_inicio_horas' depois da anterior.",
+    "_comentario": "Base principal PARCIAL (exportação interrompida ou com filtro errado) não substitui o painel publicado: fica no histórico e o painel avisa que manteve a base anterior. Parcial = menos de 'minimo_pct_linhas_anterior' das linhas da base anterior. A janela de datas não entra no critério porque o WMS exporta uma janela móvel.",
     "ativa": true,
-    "minimo_pct_linhas_anterior": 0.5,
-    "max_atraso_inicio_horas": 48
+    "minimo_pct_linhas_anterior": 0.5
   },
 
   "privacidade": {

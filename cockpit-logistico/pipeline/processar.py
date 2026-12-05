@@ -150,16 +150,13 @@ def avaliar_base_parcial(dash: dict, atual: dict | None, regras: dict) -> dict |
         return None
     try:
         n, n0 = int(dash["qualidade"]["linhas_lidas"]), int(atual["qualidade"]["linhas_lidas"])
-        ini = (dash["meta"].get("periodo_base") or {}).get("inicio")
-        ini0 = (atual["meta"].get("periodo_base") or {}).get("inicio")
     except Exception:
         return None
+    # Só a contagem de linhas: a janela de datas do WMS é móvel (anda todo dia), então comparar o início da janela
+    # com a base publicada marcava como parcial toda base de dias seguintes.
     motivo = None
     if n0 >= int(cfg.get("minimo_linhas_para_avaliar", 100)) and n < float(cfg.get("minimo_pct_linhas_anterior", 0.5)) * n0:
         motivo = f"{n} linhas contra {n0} da base anterior"
-    elif ini and ini0 and (datetime.fromisoformat(ini) - datetime.fromisoformat(ini0)).total_seconds() / 3600 > float(
-            cfg.get("max_atraso_inicio_horas", 48)):
-        motivo = "a janela de datas começa bem depois da base anterior"
     if not motivo:
         return None
     return {"recebida_em": datetime.now(cockpit.TZ_BR).strftime("%Y-%m-%dT%H:%M:%S"), "linhas": n,

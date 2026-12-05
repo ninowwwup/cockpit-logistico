@@ -96,7 +96,8 @@ def test_base_parcial_pode_ser_aceita_e_base_normal_limpa_o_aviso(tmp_path, regr
     assert _meta(d2)["data_extracao"].startswith("2026-12-01")
 
 
-def test_janela_de_datas_que_comeca_bem_depois_tambem_e_parcial(tmp_path, regras):
+def test_janela_movel_do_wms_nao_e_base_parcial(tmp_path, regras):
+    # O WMS exporta uma janela que anda todo dia: a base de dias depois começa bem depois e é normal.
     dados = tmp_path / "data"
     antiga = csv_bytes([linha(f"A{i}", cad="20/11/2026 08:00:00") for i in range(5)])
     nova = csv_bytes([linha(f"B{i}", cad="01/12/2026 08:00:00") for i in range(5)])
@@ -104,8 +105,8 @@ def test_janela_de_datas_que_comeca_bem_depois_tambem_e_parcial(tmp_path, regras
     (tmp_path / DIA2).write_bytes(nova)
     processar.processar_arquivo(tmp_path / DIA1, regras, dados)
     processar.processar_arquivo(tmp_path / DIA2, regras, dados)
-    assert _meta(dados)["data_extracao"].startswith("2026-11-30")
-    assert "janela" in json.loads((dados / "publicado" / "historico.json").read_text("utf-8"))[-1]["parcial"]["motivo"]
+    assert _meta(dados)["data_extracao"].startswith("2026-12-01")
+    assert "parcial" not in json.loads((dados / "publicado" / "historico.json").read_text("utf-8"))[-1]
 
 
 def test_sanidade_pode_ser_desligada(tmp_path, regras):
