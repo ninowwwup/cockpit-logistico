@@ -24,8 +24,10 @@ if ($Python -ne "") { $exe = $Python; $prefixo = "" }
 else { $exe = "py.exe"; $prefixo = "-3 " }
 
 $usuario = "$env:USERDOMAIN\$env:USERNAME"
+# Reinício automático se o processo cair (erro inesperado, SAP travado): até 5 vezes, uma por minuto.
 $config = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
-    -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Hours 0) -MultipleInstances IgnoreNew
+    -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Hours 0) -MultipleInstances IgnoreNew `
+    -RestartCount 5 -RestartInterval (New-TimeSpan -Minutes 1)
 # Interativo (precisa da sessão do usuário, onde o SAP GUI está aberto); não exige senha nem admin.
 $principal = New-ScheduledTaskPrincipal -UserId $usuario -LogonType Interactive -RunLevel Limited
 
@@ -37,7 +39,8 @@ Register-ScheduledTask -TaskName "CockpitRoboSAP-Ciclo" -Action $acaoCiclo -Trig
 $acaoAg = New-ScheduledTaskAction -Execute $exe -Argument "$prefixo`"$script`" --agendado" -WorkingDirectory $pasta
 $gatilhoSemana = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Monday,Tuesday,Wednesday,Thursday,Friday -At $Horario
 $configAg = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
-    -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Hours 2) -MultipleInstances IgnoreNew
+    -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Hours 2) -MultipleInstances IgnoreNew `
+    -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 5)
 Register-ScheduledTask -TaskName "CockpitRoboSAP-Agendado" -Action $acaoAg -Trigger $gatilhoSemana `
     -Settings $configAg -Principal $principal -Force | Out-Null
 

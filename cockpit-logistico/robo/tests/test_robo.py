@@ -1,4 +1,5 @@
 # -*- coding: utf-8 -*-
+import base64
 import json
 import re
 
@@ -104,7 +105,7 @@ def test_parse_zsd042_cabecalhos_e_normalizacao(tmp_path):
     arq = tmp_path / "x.txt"
     arq.write_bytes(_exportacao_zsd042().encode("cp1252"))
     df, tipo, avisos = P.parse_arquivo(arq)
-    assert tipo == "ZSD042" and list(df.columns) == P.COLUNAS["ZSD042"] and len(df) == 2
+    assert tipo == "ZSD042" and list(df.columns) == [c for c in P.COLUNAS["ZSD042"] if c in P.MANTER["zsd042"]] and len(df) == 2
     r = df.iloc[0]
     assert r["Criado em"] == "06/10/2026" and r["Data de criação"] == "07/10/2026"
     assert r["Hora da criação"] == "17:34:30"
@@ -117,7 +118,7 @@ def test_anonimizacao(tmp_path):
     arq = tmp_path / "x.txt"
     arq.write_text(_exportacao_zsd042(), encoding="utf-8")
     df, _, _ = P.parse_arquivo(arq)
-    assert (df["Nome"] == "").all() and (df["Preço crédito"] == "").all()
+    assert "Nome" not in df.columns and "Preço crédito" not in df.columns and "Região" not in df.columns
     assert df["Nome.1"].iloc[0] == "RODONAVES TRANSP"
     # sem anonimizar o preço viria em pt-BR
     bruto, _, _ = P.montar_df(P.linhas_de_texto(_exportacao_zsd042()))
@@ -131,9 +132,10 @@ def test_parse_vl06o_sem_colunas_opcionais_nao_avisa(tmp_path):
     arq = tmp_path / "v.txt"
     arq.write_text("\t".join(cab) + "\n" + "\t".join(lin) + "\n", encoding="utf-8")
     df, tipo, avisos = P.parse_arquivo(arq)
-    assert tipo == "VL06O" and df["Item"].iloc[0] == "10" and df["Data SM"].iloc[0] == "08/12/2026"
+    assert tipo == "VL06O" and df["Data SM"].iloc[0] == "08/12/2026"
     assert df["Qtd.remessa"].iloc[0] == "136"
-    assert (df["Recebedor mercadoria"] == "").all() and (df["Criado por"] == "").all()
+    assert list(df.columns) == [c for c in P.COLUNAS["VL06O"] if c in P.MANTER["vl06o"]]   # lista branca
+    assert "Recebedor mercadoria" not in df.columns and "Criado por" not in df.columns and "Item" not in df.columns
     assert avisos == []        # Data de criação, Data efetiva SM e Incoterms não são mais esperadas na VL06O
 
 
@@ -275,3 +277,161 @@ def test_sem_sessao_sap_gera_erro_ptbr(tmp_path):
         raise sapgui.ErroSap("Nenhuma conexão SAP aberta.")
     st = Robo(cfg, enviar=False, conectar=falha).processar("m2", {"ZSD042": ("2026-12-01", "2026-12-02")})
     assert st["estado"] == "erro" and "SAP" in st["mensagem"]
+
+
+# ------------------------------------------------------------ robustez do ciclo, trava, "sem dados", heartbeat, limite
+def _cfg_tmp(tmp_path):
+    cfg = cfgmod.carregar("nao_existe.json")
+    cfg["sap"]["usuario"] = "fulano"
+    cfg["pastas"]["saida"] = str(tmp_path / "saida")
+    cfg["pastas"]["logs"] = str(tmp_path / "logs")
+    cfg["github"]["token"] = "t"
+    return cfg
+
+
+def test_ciclo_sobrevive_a_systemexit_da_espera_da_trava(tmp_path, monkeypatch):
+    import robo_sap
+    cfg = _cfg_tmp(tmp_path)
+    (tmp_path / "c.json").write_text(json.dumps({"pastas": cfg["pastas"], "ciclo": {"intervalo_s": 0, "heartbeat_min": 30}}))
+    chamadas = []
+
+    def ciclo(self):
+        chamadas.append(1)
+        if len(chamadas) == 1:
+            raise SystemExit("Já existe outra instância (extração SAP) em execução (PID 1).")
+        if len(chamadas) == 2:
+            raise RuntimeError("boom")
+        raise KeyboardInterrupt
+    monkeypatch.setattr(robo_sap.Robo, "ciclo_uma_vez", ciclo)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    with pytest.raises(KeyboardInterrupt):
+        robo_sap.main(["--ciclo", "--sem-envio", "--config", str(tmp_path / "c.json")])
+    assert len(chamadas) == 3                      # SystemExit e RuntimeError não derrubaram o laço
+    assert not (tmp_path / "saida" / "ciclo.lock").exists()
+
+
+def test_pedido_continua_pendente_se_a_trava_estourar_e_so_vira_tratado_depois(tmp_path, monkeypatch):
+    import contextlib
+    import robo_sap
+    robo = Robo(_cfg_tmp(tmp_path), enviar=False, conectar=lambda c: object())
+    pedido = {"id": "P1", "transacoes": {"ZSD042": {"de": "2026-12-01", "ate": "2026-12-02"}}}
+
+    @contextlib.contextmanager
+    def trava_ocupada(*a, **k):
+        raise SystemExit("ocupado")
+        yield
+    monkeypatch.setattr(robo_sap, "trava", trava_ocupada)
+    with pytest.raises(SystemExit):
+        robo.tratar_pedido(pedido)
+    assert robo.estado.get("ultimo_id") is None     # não perdeu o pedido
+    monkeypatch.setattr(robo_sap, "trava", lambda *a, **k: contextlib.nullcontext())
+    monkeypatch.setattr(sapgui, "extrair", lambda *a, **k: None)
+    st = robo.tratar_pedido(pedido)
+    assert st["estado"] == "concluido" and robo.estado.get("ultimo_id") == "P1"
+
+
+def test_erro_terminal_marca_o_pedido_como_tratado(tmp_path, monkeypatch):
+    import contextlib
+    import robo_sap
+    robo = Robo(_cfg_tmp(tmp_path), enviar=False, conectar=lambda c: (_ for _ in ()).throw(sapgui.ErroSap("sem SAP")))
+    monkeypatch.setattr(robo_sap, "trava", lambda *a, **k: contextlib.nullcontext())
+    st = robo.tratar_pedido({"id": "P2", "transacoes": {"ZSD042": {"de": "2026-12-01", "ate": "2026-12-02"}}})
+    assert st["estado"] == "erro" and robo.estado.get("ultimo_id") == "P2"
+
+
+def test_falha_inesperada_tenta_de_novo_ate_3_vezes(tmp_path, monkeypatch):
+    import contextlib
+    import robo_sap
+    robo = Robo(_cfg_tmp(tmp_path), enviar=False, conectar=lambda c: object())
+    monkeypatch.setattr(robo_sap, "trava", lambda *a, **k: contextlib.nullcontext())
+    monkeypatch.setattr(robo, "processar", lambda *a, **k: (_ for _ in ()).throw(ValueError("inesperado")))
+    pedido = {"id": "P3", "transacoes": {"VL06O": {"de": "2026-12-01", "ate": "2026-12-02"}}}
+    for _ in range(2):
+        with pytest.raises(ValueError):
+            robo.tratar_pedido(pedido)
+        assert robo.estado.get("ultimo_id") is None
+    st = robo.tratar_pedido(pedido)                 # 3a falha: erro terminal publicado
+    assert st["estado"] == "erro" and robo.estado.get("ultimo_id") == "P3"
+
+
+def test_trava_orfa_por_pid_reaproveitado(tmp_path):
+    import os
+    import robo_sap
+    meu = os.getpid()
+    inicio = robo_sap._inicio_processo(meu)
+    assert robo_sap._trava_ativa(str(meu))                                   # formato antigo: só o PID vivo
+    assert not robo_sap._trava_ativa("") and not robo_sap._trava_ativa("abc")
+    if inicio is not None:                                                    # com horário de início dá para distinguir
+        assert robo_sap._trava_ativa(f"{meu};{inicio}")
+        assert not robo_sap._trava_ativa(f"{meu};{inicio - 3600}")           # mesmo PID, outro processo (reaproveitado)
+    # a trava de verdade grava PID;INICIO e é liberada ao sair
+    lock = tmp_path / "x.lock"
+    with robo_sap.trava(lock):
+        assert lock.read_text().split(";")[0] == str(meu)
+        with pytest.raises(SystemExit):
+            with robo_sap.trava(lock, 0):
+                pass
+    assert not lock.exists()
+    lock.write_text(f"{meu};1.0" if inicio is not None else "99999999")       # órfã: é limpa e assumida
+    with robo_sap.trava(lock):
+        pass
+
+
+def test_extrair_so_trata_mensagem_de_sem_dados_como_zero_linhas(monkeypatch, tmp_path):
+    monkeypatch.setattr(sapgui, "preencher_zsd042", lambda *a, **k: None)
+    monkeypatch.setattr(sapgui, "existe", lambda s, i: False)
+    cfg = _cfg_tmp(tmp_path)
+
+    def com_barra(txt, tipo):
+        monkeypatch.setattr(sapgui, "barra_status", lambda s: (txt, tipo))
+        return sapgui.extrair(object(), cfg, "ZSD042", "2026-12-01", "2026-12-02", tmp_path, 1)
+    assert com_barra("Nenhum registro encontrado", "S") is None
+    assert com_barra("Nenhum dado selecionado", "I") is None
+    for txt, tipo in (("Você não tem autorização para a transação ZSD042", "E"),
+                      ("Nenhum registro encontrado", "E"),                   # tipo de erro vence o texto
+                      ("Preencha todos os campos obrigatórios", "W"),
+                      ("Sistema em manutenção", "A"),
+                      ("Algo desconhecido", "S")):
+        with pytest.raises(sapgui.ErroSap) as e:
+            com_barra(txt, tipo)
+        assert txt in str(e.value)
+
+
+def test_heartbeat_so_escreve_quando_o_visto_esta_velho(tmp_path):
+    import datetime as dt
+    cfg = _cfg_tmp(tmp_path)
+    git = GitFalso(conflitos=0)
+    gh = GitHub("t", "o/r", "main", opener=git)
+    robo = Robo(cfg, enviar=True, gh=gh, conectar=lambda c: object())
+    caminho = cfg["github"]["arquivo_status"]
+    agora = dt.datetime.now(dt.timezone.utc)
+    fmt = lambda d: d.strftime("%Y-%m-%dT%H:%M:%SZ")
+    git.arquivos[caminho] = (json.dumps({"id": "x", "estado": "concluido", "robo_visto_em": fmt(agora - dt.timedelta(minutes=5))}).encode(), "s1")
+    robo.heartbeat()
+    assert git.puts == []                                                    # visto há 5 min (< 30): nenhum commit
+    git.arquivos[caminho] = (json.dumps({"id": "x", "estado": "concluido", "robo_visto_em": fmt(agora - dt.timedelta(minutes=45))}).encode(), "s2")
+    robo.heartbeat()
+    assert len(git.puts) == 1
+    gravado = json.loads(base64.b64decode(git.puts[0][1]["content"]))
+    assert gravado["robo_visto_em"] >= fmt(agora) and gravado["id"] == "x"
+
+
+def _http_erro(codigo, headers, mensagem):
+    import io
+    import urllib.error
+
+    def opener(req, timeout=None):
+        raise urllib.error.HTTPError(req.full_url, codigo, "x", headers, io.BytesIO(json.dumps({"message": mensagem}).encode()))
+    return GitHub("t", "o/r", "main", opener=opener)
+
+
+def test_github_distingue_limite_de_requisicoes_de_falta_de_permissao():
+    from github_api import ErroGitHub, ErroLimiteGitHub
+    with pytest.raises(ErroLimiteGitHub) as e:
+        _http_erro(403, {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "9999999999"}, "API rate limit exceeded").ler("a.json")
+    assert e.value.espera_s > 1
+    with pytest.raises(ErroLimiteGitHub):
+        _http_erro(403, {"Retry-After": "30"}, "You have exceeded a secondary rate limit").gravar("a.json", b"x", "m")
+    with pytest.raises(ErroGitHub) as e:
+        _http_erro(403, {"X-RateLimit-Remaining": "4000"}, "Resource not accessible by personal access token").gravar("a.json", b"x", "m", tentativas=1)
+    assert not isinstance(e.value, ErroLimiteGitHub) and "permissão" in str(e.value)

@@ -85,6 +85,20 @@ def aguardar(session, timeout_s: float, passo: str = ""):
     raise ErroSap(f"Tempo esgotado ({int(timeout_s)} s) aguardando o SAP no passo '{passo}'.")
 
 
+# Mensagens de "nenhum dado" do SAP (sem acento, minúsculas). Só estas, ou mensagem do tipo S/I (sucesso/informação)
+# com texto de ausência de dados, contam como zero linhas; E/A/W sempre viram erro.
+_SEM_DADOS = ("nenhum registro", "nenhum dado", "nenhuma remessa", "nenhum documento", "nao ha dados",
+              "no data", "no records", "nenhum item", "nao foram encontrad", "nao existem dados")
+
+
+def sem_dados(txt: str, tipo: str) -> bool:
+    import unicodedata
+    if not txt or (tipo or "").upper() in ("E", "A", "W", "X"):
+        return False
+    t = unicodedata.normalize("NFKD", txt).encode("ascii", "ignore").decode().lower()
+    return any(p in t for p in _SEM_DADOS) and (tipo or "").upper() in ("S", "I", "")
+
+
 def barra_status(session) -> tuple[str, str]:
     try:
         sb = session.findById("wnd[0]/sbar")
@@ -302,9 +316,11 @@ def extrair(session, cfg: dict, tx: str, de: str, ate: str, pasta: Path, epoch_m
         raise ErroSap(f"Transação desconhecida: {tx}")
     if not existe(session, GRID):
         txt, tipo = barra_status(session)
-        if txt:
-            log.info("%s sem grade de resultados; barra de status: %s", tx, txt)
+        if sem_dados(txt, tipo):
+            log.info("%s sem dados; barra de status (%s): %s", tx, tipo or "-", txt)
             return None
+        if txt:   # erro (E), abortar (A), aviso (W) ou mensagem desconhecida: NÃO é "0 linhas"
+            raise ErroSap(f"{tx}: o SAP respondeu com a mensagem [{tipo or '?'}] {txt}")
         raise ErroSap(f"{tx}: a grade de resultados não apareceu e não há mensagem na barra de status "
                       f"(ID esperado: {GRID}).")
     if tx == "VL06O" and cfg["sap"].get("layout_vl06o"):

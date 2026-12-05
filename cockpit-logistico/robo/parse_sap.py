@@ -34,8 +34,15 @@ COLUNAS = {
 # (a Data SM é a data da saída de mercadorias; o Incoterm vem da ZSD042).
 EXTRAS_CONHECIDAS = ["Data de criação", "Data efetiva SM", "Incoterms"]
 
-# Conteúdo removido antes de qualquer envio (Nome.1 = transportadora, fica).
-ANONIMIZAR = ["Nome", "Preço crédito", "Recebedor mercadoria", "Nome recebedor merc.", "Criado por"]
+# LISTA BRANCA enviada ao repositório público: só o que o pipeline usa (Nome.1 = transportadora, fica). Todo o resto
+# (cliente, preço, recebedor, usuário, região...) é DESCARTADO aqui, na origem, antes de qualquer envio.
+# Deve ser igual a config/regras.json › colunas_publicaveis (sap_zsd042 / sap_vl06o); um teste confere.
+MANTER = {
+    "zsd042": ["Remessa", "Tipo de Lista", "Data de criação", "Criado em", "Hora da criação", "Canal distribuição",
+               "Qtd.remessa", "Tipo doc.vendas", "Nome.1", "Transportadora", "Incoterms", "Incoterm",
+               "Escritório de vendas", "Centro", "Depósito", "Bloq.Fat.Fornecimento"],
+    "vl06o": ["Remessa", "St.mov.mercadorias", "Canal distribuição", "Qtd.remessa", "Centro", "Depósito", "Data SM"],
+}
 
 _CHAVES_DATA = {"criadoem", "datadecriacao", "datasm", "dataefetivasm", "saidamerc"}
 _CHAVES_HORA = {"horadacriacao"}
@@ -280,12 +287,10 @@ def montar_df(linhas: list[list[str]], tipo: str | None = None, modo_numero: str
     return df, tipo, avisos
 
 
-def anonimizar(df: pd.DataFrame) -> pd.DataFrame:
-    df = df.copy()
-    for c in ANONIMIZAR:
-        if c in df.columns:
-            df[c] = ""
-    return df
+def anonimizar(df: pd.DataFrame, tipo: str) -> pd.DataFrame:
+    """Só as colunas da lista branca (MANTER) seguem; as demais são descartadas."""
+    ok = {chave(c) for c in MANTER[tipo.lower()]}
+    return df[[c for c in df.columns if chave(c) in ok]].copy()
 
 
 def parse_arquivo(caminho, tipo: str | None = None, modo_numero: str = "auto"):
@@ -296,7 +301,7 @@ def parse_arquivo(caminho, tipo: str | None = None, modo_numero: str = "auto"):
     else:
         linhas, modo = linhas_de_texto(ler_texto(caminho)), modo_numero
     df, tipo, avisos = montar_df(linhas, tipo, modo)
-    return anonimizar(df), tipo, avisos
+    return anonimizar(df, tipo), tipo, avisos
 
 
 def nome_arquivo(tipo: str, epoch_ms: int) -> str:

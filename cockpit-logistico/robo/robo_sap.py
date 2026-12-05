@@ -25,7 +25,7 @@ import config as cfgmod  # noqa: E402
 import parse_sap  # noqa: E402
 import sapgui  # noqa: E402
 import solicitacoes as sol  # noqa: E402
-from github_api import ErroGitHub, GitHub  # noqa: E402
+from github_api import ErroGitHub, ErroLimiteGitHub, GitHub  # noqa: E402
 
 log = logging.getLogger("robo")
 
@@ -61,23 +61,76 @@ def _pid_vivo(pid: int) -> bool:
     return True
 
 
+def _inicio_processo(pid: int):
+    """Momento (epoch, s) em que o processo `pid` começou, ou None se não der para saber.
+    psutil se estiver instalado; senão GetProcessTimes (Windows) ou /proc (Linux)."""
+    try:
+        import psutil  # opcional
+        return float(psutil.Process(pid).create_time())
+    except ImportError:
+        pass
+    except Exception:
+        return None
+    try:
+        if os.name == "nt":
+            import ctypes
+            from ctypes import wintypes
+            k32 = ctypes.windll.kernel32
+            h = k32.OpenProcess(0x1000, False, pid)
+            if not h:
+                return None
+            try:
+                c, e, k, u = (wintypes.FILETIME() for _ in range(4))
+                if not k32.GetProcessTimes(h, ctypes.byref(c), ctypes.byref(e), ctypes.byref(k), ctypes.byref(u)):
+                    return None
+                return ((c.dwHighDateTime << 32) | c.dwLowDateTime) / 1e7 - 11644473600
+            finally:
+                k32.CloseHandle(h)
+        stat = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        ticks = int(stat[19])
+        btime = next(int(l.split()[1]) for l in Path("/proc/stat").read_text().splitlines() if l.startswith("btime"))
+        return btime + ticks / os.sysconf("SC_CLK_TCK")
+    except Exception:
+        return None
+
+
+def _trava_ativa(conteudo: str) -> bool:
+    """A trava guarda 'PID;INICIO'. Está ativa se o PID existe E (quando dá para comparar) é o mesmo processo
+    que a criou: o Windows reaproveita PIDs, então só o PID não basta."""
+    partes = (conteudo or "").strip().split(";")
+    try:
+        pid = int(partes[0])
+    except ValueError:
+        return False
+    if not pid or not _pid_vivo(pid):
+        return False
+    try:
+        gravado = float(partes[1])
+    except (IndexError, ValueError):
+        return True            # trava antiga (só o PID): confia no PID
+    atual = _inicio_processo(pid)
+    return atual is None or abs(atual - gravado) < 5
+
+
 @contextmanager
 def trava(caminho: Path, espera_s: float = 0, descricao: str = "robô"):
-    """Arquivo de trava (O_EXCL) com limpeza de trava órfã (PID morto)."""
+    """Arquivo de trava (O_EXCL) com limpeza de trava órfã (PID morto ou reaproveitado por outro processo)."""
     caminho.parent.mkdir(parents=True, exist_ok=True)
     fim = time.time() + espera_s
     while True:
         try:
             fd = os.open(str(caminho), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            os.write(fd, str(os.getpid()).encode())
+            inicio = _inicio_processo(os.getpid())
+            os.write(fd, f"{os.getpid()};{inicio if inicio is not None else ''}".encode())
             os.close(fd)
             break
         except FileExistsError:
             try:
-                pid = int(caminho.read_text().strip() or 0)
+                conteudo = caminho.read_text()
+                pid = int(conteudo.strip().split(";")[0] or 0)
             except Exception:
-                pid = 0
-            if not pid or not _pid_vivo(pid):
+                conteudo, pid = "", 0
+            if not _trava_ativa(conteudo):
                 try:
                     caminho.unlink()
                 except OSError:
@@ -93,6 +146,14 @@ def trava(caminho: Path, espera_s: float = 0, descricao: str = "robô"):
             caminho.unlink()
         except OSError:
             pass
+
+
+def _epoch_iso(txt):
+    """'2026-12-05T10:00:00Z' -> epoch (s), ou None."""
+    try:
+        return dt.datetime.strptime(txt, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc).timestamp()
+    except (TypeError, ValueError):
+        return None
 
 
 # ---------------------------------------------------------------- núcleo
@@ -120,18 +181,22 @@ class Robo:
                 log.error("Não consegui gravar o status: %s", e)
         return st
 
-    def heartbeat(self, forcar=False):
+    def heartbeat(self, forcar=False, atual=None):
+        """Sinal de vida: só grava (e portanto só gera commit) quando o `robo_visto_em` publicado está mais velho
+        que ciclo.heartbeat_min. `atual` = status já lido neste ciclo (evita nova leitura)."""
         if not (self.enviar and self.gh):
             return
-        ultimo = self.estado.get("heartbeat_epoch", 0)
-        if not forcar and time.time() - ultimo < float(self.cfg["ciclo"]["heartbeat_min"]) * 60:
-            return
         g = self.cfg["github"]
-        atual, _ = self.gh.ler_json(g["arquivo_status"])
+        limite = float(self.cfg["ciclo"]["heartbeat_min"]) * 60
+        if atual is None:
+            atual, _ = self.gh.ler_json(g["arquivo_status"])
+        visto = _epoch_iso((atual or {}).get("robo_visto_em")) or self.estado.get("heartbeat_epoch", 0)
+        if not forcar and time.time() - visto < limite:
+            return
         atual = atual or {"id": "", "estado": "concluido", "mensagem": "Robô ativo, aguardando pedidos.",
                           "atualizado_em": sol.agora_iso(), "transacoes": {}}
         atual["robo_visto_em"] = sol.agora_iso()
-        self.gh.gravar_json(g["arquivo_status"], atual, "robô SAP: heartbeat")
+        self.gh.gravar_json(g["arquivo_status"], dict(atual), "robô SAP: heartbeat")
         self.estado.set(heartbeat_epoch=time.time(), robo_visto_em=atual["robo_visto_em"])
         log.info("Heartbeat enviado.")
 
@@ -191,10 +256,25 @@ class Robo:
         if not sol.precisa_processar(pedido, self.estado.get("ultimo_id"), status_remoto):
             return None
         interv = sol.intervalos_do_pedido(pedido)
-        self.estado.set(ultimo_id=pedido["id"],
-                        ultimos_intervalos={k: list(v) for k, v in interv.items()} or self.estado.get("ultimos_intervalos"))
-        with trava(Path(self.cfg["pastas"]["saida"]) / "sap.lock", espera_s=600, descricao="extração SAP"):
-            return self.processar(pedido["id"], interv)
+        self.estado.set(ultimos_intervalos={k: list(v) for k, v in interv.items()} or self.estado.get("ultimos_intervalos"))
+        # O id só vira "já tratado" DEPOIS do resultado: sucesso, ou erro terminal (status "erro" publicado, ou a
+        # 3a falha inesperada seguida). Se a espera da trava estourar (SystemExit) ou algo cair no meio, o pedido
+        # continua pendente e é tentado de novo no próximo ciclo.
+        try:
+            with trava(Path(self.cfg["pastas"]["saida"]) / "sap.lock", espera_s=600, descricao="extração SAP"):
+                st = self.processar(pedido["id"], interv)
+        except SystemExit:
+            raise
+        except Exception as e:  # noqa: BLE001 -- falha inesperada: tenta de novo, no máximo 3 vezes por pedido
+            falhas = self.estado.get("falhas", {})
+            n = (falhas.get("n", 0) + 1) if falhas.get("id") == pedido["id"] else 1
+            self.estado.set(falhas={"id": pedido["id"], "n": n})
+            if n < 3:
+                raise
+            log.exception("Pedido %s falhou %d vezes; marcado como erro.", pedido["id"], n)
+            st = self.publicar_status(pedido["id"], "erro", f"Falha inesperada do robô: {str(e)[:300]}", {})
+        self.estado.set(ultimo_id=pedido["id"], falhas={})
+        return st
 
     def ciclo_uma_vez(self):
         g = self.cfg["github"]
@@ -202,7 +282,7 @@ class Robo:
         status, _ = self.gh.ler_json(g["arquivo_status"])
         if pedido and sol.precisa_processar(pedido, self.estado.get("ultimo_id"), status):
             return self.tratar_pedido(pedido, status)
-        self.heartbeat()
+        self.heartbeat(atual=status)
         return None
 
 
@@ -275,13 +355,19 @@ def main(argv=None) -> int:
     with trava(saida / "ciclo.lock", 0, "modo ciclo"):
         log.info("Robô em ciclo iniciado (a cada %s s).", cfg["ciclo"]["intervalo_s"])
         while True:
+            espera = float(cfg["ciclo"]["intervalo_s"])
             try:
                 robo.ciclo_uma_vez()
+            except KeyboardInterrupt:
+                raise
+            except ErroLimiteGitHub as e:
+                log.error("%s", e)
+                espera = max(espera, min(e.espera_s, 900))
             except ErroGitHub as e:
                 log.error("GitHub indisponível: %s", e)
-            except Exception:
+            except BaseException:   # inclusive SystemExit da espera da trava: o ciclo NUNCA morre sozinho
                 log.exception("Erro inesperado no ciclo")
-            time.sleep(float(cfg["ciclo"]["intervalo_s"]))
+            time.sleep(espera)
 
 
 if __name__ == "__main__":
