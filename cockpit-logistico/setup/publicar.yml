@@ -1,5 +1,7 @@
 name: Processar base e publicar painel
 
+# ATENÇÃO: setup/publicar.yml (variante para repositório só do projeto) é GERADO a partir deste
+# arquivo por setup/gerar_publicar.py e conferido por teste. Edite só este.
 on:
   push:
     branches: [main]
@@ -11,10 +13,11 @@ on:
       - "site/**"
       - "pipeline/**"
       - "config/**"
+      - ".github/workflows/**"
   workflow_dispatch:
     inputs:
       reprocessar:
-        description: "Reaplicar as regras atuais na última base crua"
+        description: "Reaplicar as regras atuais em todo o histórico"
         type: boolean
         default: false
 
@@ -23,6 +26,7 @@ permissions:
   pages: write
   id-token: write
 
+# Uma publicação por vez, sem cancelar a que está rodando (cancelar no meio deixaria commit pela metade).
 concurrency:
   group: cockpit-publicacao
   cancel-in-progress: false
@@ -30,37 +34,79 @@ concurrency:
 jobs:
   processar:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: .
     steps:
+      # Sempre a ponta de main (e não o commit que disparou a execução): uma execução enfileirada atrás de outra
+      # enxerga o que a anterior publicou.
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 2
+          ref: main
+          fetch-depth: 50
 
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
           cache: pip
+          cache-dependency-path: requirements.txt
 
-      - run: pip install -r requirements.txt
+      - run: pip install -r requirements.txt pytest
+
+      # Os testes são a porta de entrada: regra quebrada não processa nem publica nada.
+      - name: Testes
+        run: python -m pytest -q
+
 
       # Aceita o Acompanhamento Geral, a cubagem (coluna 'Cubagem (m³)') e as bases do SAP (ZSD042 e VL06O, .csv do robô
       # ou .xlsx), todas reconhecidas pelas colunas. Chegando só uma, o cruzamento é refeito com a última das outras.
-      - name: "Tratar base(s) nova(s): Acompanhamento Geral, cubagem e/ou SAP (ZSD042, VL06O)"
+      # Reprocessa todo o histórico quando versao_regras, regras.json ou pipeline/*.py mudaram em relação ao que o
+      # painel publicado registrou (meta.hash_pipeline) -- não depende do diff do último commit.
+      # Arquivo ruim vai para data/rejeitados/log.json (só nome e motivo) e não impede o resto.
+      - name: "Tratar base(s) nova(s) e publicar: Acompanhamento Geral, cubagem e/ou SAP (ZSD042, VL06O)"
+        env:
+          REPROCESSAR: ${{ inputs.reprocessar }}
         run: |
-          ARGS="--build-site _site"
-          if [ "${{ inputs.reprocessar }}" = "true" ] || git diff --name-only HEAD~1 HEAD 2>/dev/null | grep -qE '^(config|pipeline)/'; then
-            ARGS="$ARGS --reprocessar-ultima"
-          fi
-          python pipeline/processar.py $ARGS
+          set -u
+          processar() {
+            ARGS="--build-site _site --reprocessar-se-mudou"
+            if [ "${REPROCESSAR:-}" = "true" ]; then ARGS="$ARGS --reprocessar-tudo"; fi
+            python pipeline/processar.py $ARGS
+          }
+          processar
 
-      - name: Guardar bases crua e tratada no histórico
-        run: |
           git config user.name "cockpit-bot"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A data
-          if ! git diff --cached --quiet; then
-            git commit -m "Base processada em $(TZ=America/Sao_Paulo date '+%d/%m %H:%M') por ${GITHUB_ACTOR}"
-            git pull --rebase && git push
+          if git diff --cached --quiet; then
+            echo "Nada novo para guardar."
+            exit 0
           fi
+          git commit -m "Base processada em $(TZ=America/Sao_Paulo date '+%d/%m %H:%M') por ${GITHUB_ACTOR}"
+
+          # push com até 3 tentativas: se main andou (upload pelo painel, sinal de vida do robô), busca e reaplica;
+          # se o rebase conflitar nos arquivos gerados (data/publicado, índice do histórico), descarta o commit local
+          # e REPROCESSA em cima da ponta nova (a entrada ainda está lá), depois tenta de novo.
+          for tentativa in 1 2 3; do
+            if git push origin HEAD:main; then
+              exit 0
+            fi
+            echo "push recusado (tentativa $tentativa/3): atualizando em cima de main"
+            git fetch --depth=50 origin main
+            if ! git rebase origin/main; then
+              git rebase --abort || true
+              git reset --hard origin/main
+              processar
+              git add -A data
+              if git diff --cached --quiet; then
+                echo "Nada a guardar depois de reprocessar."
+                exit 0
+              fi
+              git commit -m "Base processada em $(TZ=America/Sao_Paulo date '+%d/%m %H:%M') por ${GITHUB_ACTOR}"
+            fi
+          done
+          echo "::error::Não consegui enviar o resultado para main depois de 3 tentativas."
+          exit 1
 
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3

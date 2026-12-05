@@ -1,6 +1,8 @@
 name: Processar base e publicar painel
 
-# O projeto fica na subpasta cockpit-logistico/ deste repositório.
+# O projeto fica na subpasta cockpit-logistico/ deste repositório.   # [monorepo]
+# ATENÇÃO: cockpit-logistico/setup/publicar.yml (variante para repositório só do projeto) é GERADO a partir deste
+# arquivo por cockpit-logistico/setup/gerar_publicar.py e conferido por teste. Edite só este.
 on:
   push:
     branches: [main]
@@ -9,7 +11,7 @@ on:
     # senão cada clique em "Solicitar extração SAP" e cada sinal de vida do robô republicaria o painel.
     paths:
       - "data/entrada/**"
-      - "cockpit-logistico/data/entrada/**"
+      - "cockpit-logistico/data/entrada/**"   # [monorepo]
       - "cockpit-logistico/site/**"
       - "cockpit-logistico/pipeline/**"
       - "cockpit-logistico/config/**"
@@ -26,6 +28,7 @@ permissions:
   pages: write
   id-token: write
 
+# Uma publicação por vez, sem cancelar a que está rodando (cancelar no meio deixaria commit pela metade).
 concurrency:
   group: cockpit-publicacao
   cancel-in-progress: false
@@ -33,10 +36,16 @@ concurrency:
 jobs:
   processar:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: cockpit-logistico
     steps:
+      # Sempre a ponta de main (e não o commit que disparou a execução): uma execução enfileirada atrás de outra
+      # enxerga o que a anterior publicou.
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 2
+          ref: main
+          fetch-depth: 50
 
       - uses: actions/setup-python@v5
         with:
@@ -44,36 +53,71 @@ jobs:
           cache: pip
           cache-dependency-path: cockpit-logistico/requirements.txt
 
-      - run: pip install -r cockpit-logistico/requirements.txt
+      - run: pip install -r requirements.txt pytest
 
-      - name: Trazer bases enviadas pelo painel (data/entrada na raiz)
-        run: |
-          mkdir -p cockpit-logistico/data/entrada
-          if ls data/entrada/* >/dev/null 2>&1; then
-            for f in data/entrada/*; do git mv "$f" cockpit-logistico/data/entrada/; done
-          fi
+      # Os testes são a porta de entrada: regra quebrada não processa nem publica nada.
+      - name: Testes
+        run: python -m pytest -q
+
+      - name: Trazer bases enviadas pelo painel (data/entrada na raiz)   # [monorepo]
+        working-directory: .   # [monorepo]
+        run: |   # [monorepo]
+          mkdir -p cockpit-logistico/data/entrada   # [monorepo]
+          if ls data/entrada/* >/dev/null 2>&1; then   # [monorepo]
+            for f in data/entrada/*; do git mv "$f" cockpit-logistico/data/entrada/; done   # [monorepo]
+          fi   # [monorepo]
 
       # Aceita o Acompanhamento Geral, a cubagem (coluna 'Cubagem (m³)') e as bases do SAP (ZSD042 e VL06O, .csv do robô
       # ou .xlsx), todas reconhecidas pelas colunas. Chegando só uma, o cruzamento é refeito com a última das outras.
-      - name: "Tratar base(s) nova(s): Acompanhamento Geral, cubagem e/ou SAP (ZSD042, VL06O)"
-        working-directory: cockpit-logistico
+      # Reprocessa todo o histórico quando versao_regras, regras.json ou pipeline/*.py mudaram em relação ao que o
+      # painel publicado registrou (meta.hash_pipeline) -- não depende do diff do último commit.
+      # Arquivo ruim vai para data/rejeitados/log.json (só nome e motivo) e não impede o resto.
+      - name: "Tratar base(s) nova(s) e publicar: Acompanhamento Geral, cubagem e/ou SAP (ZSD042, VL06O)"
+        env:
+          REPROCESSAR: ${{ inputs.reprocessar }}
         run: |
-          ARGS="--build-site _site"
-          if [ "${{ inputs.reprocessar }}" = "true" ] || git diff --name-only HEAD~1 HEAD 2>/dev/null | grep -qE '^cockpit-logistico/(config|pipeline)/'; then
-            ARGS="$ARGS --reprocessar-tudo"
-          fi
-          python pipeline/processar.py $ARGS
+          set -u
+          processar() {
+            ARGS="--build-site _site --reprocessar-se-mudou"
+            if [ "${REPROCESSAR:-}" = "true" ]; then ARGS="$ARGS --reprocessar-tudo"; fi
+            python pipeline/processar.py $ARGS
+          }
+          processar
 
-      - name: Guardar bases crua e tratada no histórico
-        run: |
           git config user.name "cockpit-bot"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A cockpit-logistico/data
-          git add -A data 2>/dev/null || true
-          if ! git diff --cached --quiet; then
-            git commit -m "Base processada em $(TZ=America/Sao_Paulo date '+%d/%m %H:%M') por ${GITHUB_ACTOR}"
-            git pull --rebase && git push
+          git add -A data
+          git add -A ../data 2>/dev/null || true   # [monorepo]
+          if git diff --cached --quiet; then
+            echo "Nada novo para guardar."
+            exit 0
           fi
+          git commit -m "Base processada em $(TZ=America/Sao_Paulo date '+%d/%m %H:%M') por ${GITHUB_ACTOR}"
+
+          # push com até 3 tentativas: se main andou (upload pelo painel, sinal de vida do robô), busca e reaplica;
+          # se o rebase conflitar nos arquivos gerados (data/publicado, índice do histórico), descarta o commit local
+          # e REPROCESSA em cima da ponta nova (a entrada ainda está lá), depois tenta de novo.
+          for tentativa in 1 2 3; do
+            if git push origin HEAD:main; then
+              exit 0
+            fi
+            echo "push recusado (tentativa $tentativa/3): atualizando em cima de main"
+            git fetch --depth=50 origin main
+            if ! git rebase origin/main; then
+              git rebase --abort || true
+              git reset --hard origin/main
+              processar
+              git add -A data
+              git add -A ../data 2>/dev/null || true   # [monorepo]
+              if git diff --cached --quiet; then
+                echo "Nada a guardar depois de reprocessar."
+                exit 0
+              fi
+              git commit -m "Base processada em $(TZ=America/Sao_Paulo date '+%d/%m %H:%M') por ${GITHUB_ACTOR}"
+            fi
+          done
+          echo "::error::Não consegui enviar o resultado para main depois de 3 tentativas."
+          exit 1
 
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
