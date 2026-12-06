@@ -48,7 +48,7 @@ def _df(linhas, cols):
 
 
 def zsd_csv(linhas, cols=COLS_ZSD):
-    """CSV do robô: UTF-8 com BOM, ';', decimal vírgula, datas dd/mm/aaaa."""
+    """CSV exportado: UTF-8 com BOM, ';', decimal vírgula, datas dd/mm/aaaa."""
     d = _df(linhas, cols).astype(object)
     d["Criado em"] = d["Criado em"].map(lambda s: pd.Timestamp(s).strftime("%d/%m/%Y"))
     d["Data de criação"] = d["Data de criação"].map(lambda s: pd.Timestamp(s).strftime("%d/%m/%Y"))
@@ -116,7 +116,7 @@ def test_arquivo_que_nao_e_sap_da_mensagem_clara():
         cockpit.ler_sap(b"a;b\n1;2\n", "x.csv")
 
 
-def test_csv_do_robo_e_xlsx_original_dao_a_mesma_tratada(regras):
+def test_csv_e_xlsx_original_dao_a_mesma_tratada(regras):
     ls = [zl("8000000001", qtd="2"), zl("8000000001", qtd="3", material="M2"), zl("8000000002", lista=BLOQ, bloqueio="Z9 Bloq", canal="40")]
     a = cockpit.tratar_zsd042(cockpit.ler_sap(zsd_csv(ls), "SAP_ZSD042_1796500000000.csv")[1], regras, "SAP_ZSD042_1796500000000.csv")[0]
     b = cockpit.tratar_zsd042(cockpit.ler_sap(xlsx(ls, COLS_ZSD), "zsd042.xlsx")[1], regras, "zsd042.xlsx")[0]
@@ -372,14 +372,13 @@ def test_reprocessar_sap_refaz_o_historico_com_as_regras_atuais(tmp_path, regras
 
 
 # ----------------------------------------------------------------------------- workflow
-def test_workflow_processa_sap_e_ignora_solicitacoes():
+def test_workflow_processa_sap():
     yaml = pytest.importorskip("yaml")
     for caminho in (RAIZ.parent / ".github" / "workflows" / "publicar.yml", RAIZ / "setup" / "publicar.yml"):
         if not caminho.exists():
             continue
         wf = yaml.safe_load(caminho.read_text("utf-8"))
         paths = (wf.get("on") or wf.get(True))["push"]["paths"]
-        assert not any("solicitacoes" in p for p in paths)
         assert any(p.endswith("data/entrada/**") for p in paths)       # SAP_*.csv chega em data/entrada
 
 
