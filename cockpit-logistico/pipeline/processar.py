@@ -118,8 +118,10 @@ def aplicar_avisos(dados: Path):
     log = dados / PASTA_REJEITADOS / "log.json"
     if log.exists():
         try:
+            # Só arquivos enviados pelo time; erros internos do reprocessamento ficam apenas no log.
             rej = [r for r in json.loads(log.read_text("utf-8"))
-                   if (agora - datetime.fromisoformat(r["em"])).total_seconds() < AVISO_REJEITADO_HORAS * 3600]
+                   if not str(r.get("arquivo", "")).startswith("reprocessar_")
+                   and (agora - datetime.fromisoformat(r["em"])).total_seconds() < AVISO_REJEITADO_HORAS * 3600]
         except Exception:
             rej = []
     parcial = None
