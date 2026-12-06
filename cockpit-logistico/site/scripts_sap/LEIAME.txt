@@ -7,7 +7,7 @@ COCKPIT LOGISTICO - SCRIPTS DO SAP (ZSD042 e VL06O)
    - VL06O: data planejada de saida de mercadorias (sugestao: hoje ate +7 dias)
 4. O SAP abre a planilha no Excel; o script salva sozinho em
    Documentos\Cockpit_SAP\ e mostra o arquivo.
-5. No Cockpit: Importar base > escolha o arquivo > Publicar para o time.
+5. No Cockpit: Importar base > ZSD042 (SAP) ou VL06O (SAP) > escolha o arquivo > Publicar para o time.
    As telas atualizam para todos em cerca de 2 minutos.
 
 Se aparecer "habilitar scripting": no SAP, Opcoes > Acessibilidade e scripts >

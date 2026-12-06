@@ -8,7 +8,7 @@ Painel gerencial publicado no GitHub Pages. A cada nova exportação do Senior W
 
 | Jeito | Quando usar |
 |---|---|
-| **1. Pela própria página** → *Importar base* (ou arrastar o arquivo) | Ver na hora. Aceita, em qualquer notebook, o **Acompanhamento Geral**, a **cubagem**, a **ZSD042** e a **VL06O** (`.csv` ou `.xlsx` original do SAP), reconhecidos pelas colunas. O tratamento roda no navegador, com o mesmo código Python. Depois, **Publicar para o time** envia a base ao GitHub (precisa de token, ver abaixo). |
+| **1. Pela própria página** → *Importar base* (menu com uma opção por base: *Acompanhamento Geral (WMS)*, *Cubagem (WMS)*, *ZSD042 (SAP)* e *VL06O (SAP)*) | Ver na hora. Cada opção abre o seletor só com os formatos daquela base (`.csv`, `.xlsx` original do SAP ou `.gz`) e **confere pelas colunas** se o arquivo é mesmo aquela base; se for outra, avisa qual botão usar e não importa. Arrastar o arquivo para a página também funciona: o painel detecta o tipo e pede confirmação. Cada opção mostra quando a base foi extraída pela última vez. O tratamento roda no navegador, com o mesmo código Python. Depois, **Publicar para o time** envia a base ao GitHub (precisa de token, ver abaixo). |
 | **2. Pelo site do GitHub** → pasta `data/entrada/` → *Add file › Upload files* | Só com arquivo **já sem a coluna Destinatário** (repositório público: tudo que entra fica no histórico do git). Prefira o jeito 1, que remove os nomes automaticamente. |
 | **3. Local** → `python pipeline/processar.py --arquivo Exportacao_x.csv --build-site _site` | Testes e desenvolvimento. |
 
@@ -28,7 +28,7 @@ O topo da página mostra **há quanto tempo a base foi extraída do WMS** (o nú
 Segunda exportação do Senior WMS, da tela **Acompanhamento Saída por Nota Fiscal** (CSV com a coluna `Cubagem (m³)`, decimal com vírgula). O time a usa toda manhã para dizer a cada transportadora **quantos m³ coletar** e dimensionar os veículos.
 
 - **Quando importar:** cerca de **1 vez por dia**, de manhã. Ela **não** entra no alarme de atualização (verde/amarelo/vermelho), que vale só para o Acompanhamento Geral, e o painel funciona normalmente sem ela. O topo mostra, em tom neutro, *Cubagem: extraída dd/mm hh:mm*.
-- **Como importar:** igual à base principal (*Importar base* ou arrastar o arquivo, ou `data/entrada/`). O tipo é reconhecido **pela coluna `Cubagem (m³)`**, não pelo nome. No navegador o painel mostra na hora e **Publicar para o time** envia as duas bases (cada uma sem dados pessoais).
+- **Como importar:** igual à base principal (*Importar base › Cubagem (WMS)*, arrastar o arquivo, ou `data/entrada/`). O tipo é reconhecido **pela coluna `Cubagem (m³)`**, não pelo nome. No navegador o painel mostra na hora e **Publicar para o time** envia as duas bases (cada uma sem dados pessoais).
 - **Onde ver:** aba **Transportadoras › Cubagem por transportadora** (tabela *Transportadora | Pedidos | m³* com *Total Geral*, 3 casas, ordenável, filtro de canal/centro/depósito e de etapa, botão **Copiar tabela** para colar no WhatsApp ou e-mail).
 - **Duas visões:** *Cruzado com pedidos em aberto* (padrão) e *Base completa (relatório manual)*, que é a soma direta da coluna do arquivo por transportadora, igual à tabela feita à mão.
 - **Transferências:** o card **Volumes das transferências** (aba Transferências, ao lado de *Total na base*) soma a coluna *Vol.* das transferências da lista. Não depende da cubagem.
@@ -51,7 +51,7 @@ Duas exportações do SAP, cruzadas com o WMS pela **Remessa = Pedido de Venda**
 | **ZSD042** | remessas **liberadas** para embarque e **bloqueadas** para faturamento (Tipo de Lista, Bloq.Fat.Fornecimento, Incoterms, Canal distribuição, Centro/Depósito do SAP, transportadora em `Nome.1`) | colunas `Remessa`, `Tipo de Lista` e `Canal distribuição` |
 | **VL06O** | remessas de saída com o status da saída de mercadorias (SM): `St.mov.mercadorias` C = Concluído, A = Aberto (não faturado), mais `Data SM` (realizada se C, planejada se A) e o Centro/Depósito da remessa | colunas `Remessa` e `St.mov.mercadorias` |
 
-O tipo vem **das colunas**, nunca do nome do arquivo. Entram o `.csv` (`;`, UTF-8 com BOM, decimal com vírgula) e o `.xlsx` original do SAP, por *Importar base* ou arrastando o arquivo, ou em `data/entrada/`. O horário de extração é o número do nome (`SAP_ZSD042_<epoch ms>.csv`); sem ele vale o horário do processamento. No navegador o `.xlsx` usa o `openpyxl`, carregado sob demanda no Pyodide.
+O tipo vem **das colunas**, nunca do nome do arquivo. Entram o `.csv` (`;`, UTF-8 com BOM, decimal com vírgula) e o `.xlsx` original do SAP, por *Importar base › ZSD042 (SAP)* ou *VL06O (SAP)*, arrastando o arquivo, ou em `data/entrada/`. O horário de extração é o número do nome (`SAP_ZSD042_<epoch ms>.csv`); sem ele vale o horário do processamento. No navegador o `.xlsx` usa o `openpyxl`, carregado sob demanda no Pyodide.
 
 **Fora do alarme de atualização:** como a cubagem, o topo mostra em tom neutro *SAP: ZSD042 extraída dd/mm hh:mm · VL06O extraída dd/mm hh:mm*. Não há verde/amarelo/vermelho para elas.
 
@@ -80,7 +80,7 @@ As bases ZSD042 e VL06O são extraídas **manualmente** pelo analista, com scrip
 1. Deixe o **SAP aberto e logado**.
 2. No cockpit, clique em **Scripts SAP** (cabeçalho) e baixe `Extrair_ZSD042.vbs` e `Extrair_VL06O.vbs` (as instruções estão em `scripts_sap/LEIAME.txt`).
 3. Dê **dois cliques** no script e informe as datas; o arquivo é salvo em `Documentos\Cockpit_SAP`.
-4. No cockpit, **Importar base** (para ver na hora) e **Publicar para o time**.
+4. No cockpit, **Importar base › ZSD042 (SAP)** e/ou **VL06O (SAP)** (para ver na hora; se o navegador bloquear o download do `.vbs`, clique em *Manter*/*Manter assim mesmo* na barra de downloads) e **Publicar para o time**.
 
 Uma base SAP sozinha refaz o cruzamento com a última da outra, e uma base nova do WMS refaz o cruzamento com as últimas bases SAP.
 

@@ -38,6 +38,9 @@ def _json(obj):
 def detectar(dados, nome):
     return cockpit.detectar_tipo(bytes(dados), nome)
 
+def validar(dados, nome, esperado):
+    return list(cockpit.validar_tipo(bytes(dados), nome, esperado))
+
 def rodar(dados, nome, ant=None, ext_ant=None, cub_json=None, sap_json=None):
     anterior, ext = None, None
     if ant is not None and ext_ant:
@@ -113,17 +116,29 @@ async function basePublicada() {
   } catch { return null; }
 }
 
+const NOMES = { base: "Acompanhamento Geral (WMS)", cubagem: "Cubagem (WMS)", sap_zsd042: "ZSD042 (SAP)", sap_vl06o: "VL06O (SAP)" };
+const PASSOS = ["carregar o motor Python", "abrir o arquivo", "ler e aplicar as regras de tratamento", "montar as visões"];
+// mensagem curta, sem caminhos de arquivo nem rastreio do Python
+const limpa = (m) => String(m).replace(/[A-Za-z]:[\\/][^\s'"]+/g, "<arquivo>").replace(/\/(?:home|tmp|lib|usr)\/[^\s'"]+/g, "<arquivo>").replace(/File "[^"]*", line \d+,?/g, "").trim();
+
 self.onmessage = async (e) => {
   const t0 = performance.now();
+  let passo = 0, base = NOMES[e.data.esperado] || "base";
   try {
     self.postMessage({ tipo: "passo", i: 0 });
     const [py, pub] = await Promise.all([garantePronto(), basePublicada()]);
-    self.postMessage({ tipo: "passo", i: 1 });
+    self.postMessage({ tipo: "passo", i: (passo = 1) });
     const cab = new Uint8Array(e.data.buf, 0, 2);
     if (/\.xlsx?$/i.test(e.data.nome) || (cab[0] === 0x50 && cab[1] === 0x4b)) await garanteOpenpyxl(py);
     const dados = py.toPy(new Uint8Array(e.data.buf));
-    self.postMessage({ tipo: "passo", i: 2 });
+    self.postMessage({ tipo: "passo", i: (passo = 2) });
     const tipo = String(py.globals.get("detectar")(dados, e.data.nome));
+    if (e.data.acao === "detectar") { dados.destroy(); self.postMessage({ tipo: "detectado", det: tipo }); return; }
+    if (e.data.esperado) {
+      const v = py.globals.get("validar")(dados, e.data.nome, e.data.esperado).toJs();
+      if (v[1]) { dados.destroy(); self.postMessage({ tipo: "invalido", msg: String(v[1]) }); return; }
+    }
+    base = NOMES[tipo] || base;
     const bytesDe = (p) => {
       const a = p instanceof Uint8Array ? p.slice() : new Uint8Array(p && p.toJs ? p.toJs() : p);
       if (p && p.destroy) p.destroy();
@@ -135,7 +150,7 @@ self.onmessage = async (e) => {
       let tr = null;
       if (dash) tr = e.data.tratada ? py.toPy(new TextEncoder().encode(e.data.tratada)) : (pub ? py.toPy(pub.buf) : null);
       const res = py.globals.get("rodar_sap")(dados, e.data.nome, dash, tr, e.data.sap || null);
-      self.postMessage({ tipo: "passo", i: 3 });
+      self.postMessage({ tipo: "passo", i: (passo = 3) });
       const [tp, sap, anonPy, nomeAnon] = res.toJs();
       const anon = bytesDe(anonPy);
       res.destroy(); dados.destroy(); if (tr) tr.destroy();
@@ -146,7 +161,7 @@ self.onmessage = async (e) => {
     if (tipo === "cubagem") {
       // exportação "Acompanhamento Saída por Nota Fiscal": cruza com a base principal que está na tela
       const res = py.globals.get("rodar_cubagem")(dados, e.data.nome, e.data.dash || null);
-      self.postMessage({ tipo: "passo", i: 3 });
+      self.postMessage({ tipo: "passo", i: (passo = 3) });
       const [cub, anonPy, nomeAnon] = res.toJs();
       const anon = bytesDe(anonPy);
       res.destroy(); dados.destroy();
@@ -157,7 +172,7 @@ self.onmessage = async (e) => {
     const ant = pub ? py.toPy(pub.buf) : null;
     const res = py.globals.get("rodar")(dados, e.data.nome, ant, pub ? pub.ext : null, e.data.cub || null, e.data.sap || null);
     if (ant) ant.destroy();
-    self.postMessage({ tipo: "passo", i: 3 });
+    self.postMessage({ tipo: "passo", i: (passo = 3) });
     const [dash, csv, anonPy, nomeAnon, cub, sap] = res.toJs();
     // base crua com a coluna Destinatário em branco (é a que vai para o GitHub)
     const anon = bytesDe(anonPy);
@@ -166,7 +181,7 @@ self.onmessage = async (e) => {
                        cub: cub || null, sap: sap || null, segundos: (performance.now() - t0) / 1000 });
   } catch (err) {
     const msg = String(err.message || err);
-    const util = msg.split("\n").filter((l) => l.trim()).pop();
-    self.postMessage({ tipo: "erro", msg: util || msg });
+    const util = limpa(msg.split("\n").filter((l) => l.trim()).pop() || msg);
+    self.postMessage({ tipo: "erro", base, passo: PASSOS[passo], msg: util });
   }
 };
