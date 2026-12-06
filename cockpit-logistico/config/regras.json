@@ -63,12 +63,7 @@
     "incoterm_fob": "FOB",
     "margem_cobertura_horas": 0,
     "idade_pendente_atencao_horas": 4,
-    "idade_pendente_critica_horas": 24,
-    "extracao": {
-      "zsd042_dias_antes": 7, "zsd042_dias_depois": 0,
-      "vl06o_dias_antes": 0, "vl06o_dias_depois": 7,
-      "robo_visto_aviso_horas": 2, "consulta_segundos": 20, "consulta_max_minutos": 30
-    }
+    "idade_pendente_critica_horas": 24
   },
 
   "dias_leadtime": 7,

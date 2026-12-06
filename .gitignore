@@ -1,10 +1,3 @@
-# Robô SAP (máquina do analista): token, dados extraídos e logs nunca vão para o git
-cockpit-logistico/robo/config.local.json
-cockpit-logistico/robo/saida/
-cockpit-logistico/robo/logs/
-cockpit-logistico/robo/__pycache__/
-cockpit-logistico/robo/tests/__pycache__/
-
 # Python
 __pycache__/
 *.pyc

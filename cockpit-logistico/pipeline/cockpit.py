@@ -1151,7 +1151,7 @@ def _cod(v):
 
 
 def _data_sap(s: pd.Series) -> pd.Series:
-    """Data do SAP: ISO (2026-10-07 [00:00:00], como vem do .xlsx) ou dd/mm/aaaa e dd.mm.aaaa (CSV do robô)."""
+    """Data do SAP: ISO (2026-10-07 [00:00:00], como vem do .xlsx) ou dd/mm/aaaa e dd.mm.aaaa (CSV)."""
     def iso(v):
         return v.strip()[:10] if isinstance(v, str) and re.match(r"^\s*\d{4}-\d{2}-\d{2}", v) else None
 
@@ -1186,7 +1186,7 @@ def _junta(s: pd.Series):
 
 
 def ler_sap(conteudo: bytes, nome_arquivo: str = ""):
-    """Lê o .csv (;) do robô ou o .xlsx original do SAP. Devolve (tipo, DataFrame cru em texto)."""
+    """Lê o .csv (;) ou o .xlsx original do SAP. Devolve (tipo, DataFrame cru em texto)."""
     df = _ler_tabela(conteudo, nome_arquivo)
     nomes = {normalizar_texto(c) for c in df.columns}
     if {"REMESSA", "TIPO DE LISTA", "CANAL DISTRIBUICAO"} <= nomes:

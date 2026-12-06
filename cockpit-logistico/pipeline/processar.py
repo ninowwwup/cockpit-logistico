@@ -421,7 +421,7 @@ def processar_sap_arquivo(caminho: Path, regras: dict, dados: Path):
     pasta = dados / PASTA_SAP / ext[:10] / f"{ext[11:13]}{ext[14:16]}__{Path(nome).stem.replace('.csv', '')}"
     pasta.mkdir(parents=True, exist_ok=True)
 
-    # base crua: repositório público, só a lista branca de colunas (mesmo se o robô já tirou o resto)
+    # base crua: repositório público, só a lista branca de colunas (mesmo se o arquivo já veio sem o resto)
     nome_bruta = "bruta" + "".join(Path(nome_b.replace(".gz", "")).suffixes or [".csv"]) + ".gz"
     for antiga in pasta.glob("bruta.*.gz"):
         antiga.unlink()

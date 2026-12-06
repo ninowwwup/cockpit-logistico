@@ -143,10 +143,3 @@ def test_xlsx_anonimizado_vira_csv_com_o_mesmo_resultado(regras):
     _, d1 = cockpit.processar(buf.getvalue(), "Exportacao_1796049121711.xlsx", regras)
     _, d2 = cockpit.processar(anon, nome, regras)
     assert _tipos(d1) == _tipos(d2)
-
-
-def test_whitelist_do_robo_e_a_das_regras(regras):
-    sys.path.insert(0, str(RAIZ / "robo"))
-    import parse_sap
-    assert set(parse_sap.MANTER["zsd042"]) == set(regras["colunas_publicaveis"]["sap_zsd042"])
-    assert set(parse_sap.MANTER["vl06o"]) == set(regras["colunas_publicaveis"]["sap_vl06o"])
