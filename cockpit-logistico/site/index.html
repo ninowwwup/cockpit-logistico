@@ -49,22 +49,22 @@
       </span>
     </button>
     <div class="cub-selo" id="cub-selo" hidden title="Base de cubagem (m³): importada cerca de 1 vez por dia, fora do alarme de atualização"></div>
-    <div class="cub-selo" id="sap-selo" hidden title="Bases do SAP (ZSD042 e VL06O): extraídas pelo robô ou importadas, fora do alarme de atualização"></div>
+    <div class="cub-selo" id="sap-selo" hidden title="Bases do SAP (ZSD042 e VL06O): importadas, fora do alarme de atualização"></div>
 
     <div class="acoes">
       <button class="btn btn-claro" id="btn-instalar" hidden title="Instalar o Cockpit como app">
         <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v9m0 0-3.5-3.5M10 12l3.5-3.5M4 14v2.5h12V14"/></svg>
         <span>Instalar app</span>
       </button>
-      <label class="btn btn-claro so-desktop" title="Importar uma exportação do Senior WMS (Acompanhamento Geral ou cubagem) ou do SAP (ZSD042 ou VL06O, .csv do robô ou .xlsx original). O tipo é reconhecido sozinho. Se o robô não funcionar, exporte manualmente no SAP e use Importar base. (.csv, .xlsx ou .gz)">
+      <label class="btn btn-claro so-desktop" title="Importar uma exportação do Senior WMS (Acompanhamento Geral ou cubagem) ou do SAP (ZSD042 ou VL06O, .csv ou .xlsx original). O tipo é reconhecido sozinho. (.csv, .xlsx ou .gz)">
         <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 13V4m0 0L6.5 7.5M10 4l3.5 3.5M4 14v2.5h12V14"/></svg>
         <span>Importar base</span>
         <input type="file" id="arquivo" accept=".csv,.txt,.gz,.xlsx" hidden>
       </label>
-      <button class="btn btn-vidro so-desktop" id="btn-sap" title="Pedir ao robô que extraia a ZSD042 e a VL06O do SAP">
-        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 5.5h12M4 10h12M4 14.5h7"/><path d="M14.5 12.5v4m-2-2h4"/></svg>
-        <span>Extração SAP</span>
-      </button>
+      <a class="btn btn-vidro so-desktop" id="btn-scripts-sap" href="#" title="Baixar os scripts do SAP (ZSD042 e VL06O) e ver as instruções">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 5 3 10l4 5M13 5l4 5-4 5"/></svg>
+        <span>Scripts SAP</span>
+      </a>
       <button class="btn btn-vidro so-desktop" id="btn-baixar" title="Baixar a base tratada (.csv)">
         <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v9m0 0-3.5-3.5M10 13l3.5-3.5M4 14v2.5h12V14"/></svg>
         <span>Base tratada</span>
@@ -402,26 +402,14 @@
     </form>
   </dialog>
 
-  <dialog id="dlg-sap" aria-labelledby="sap-dlg-titulo">
-    <form method="dialog" id="form-sap">
-      <h2 id="sap-dlg-titulo">Extração SAP</h2>
-      <p class="nota">O robô do SAP, no computador da logística, extrai a ZSD042 e a VL06O e envia as bases ao painel. Escolha o período e peça a extração; o andamento aparece aqui. <b>Se o robô não funcionar, exporte manualmente no SAP e use Importar base</b> (.csv do robô ou .xlsx original).</p>
-      <div class="sap-ext">
-        <label class="check"><input type="checkbox" id="sapx-zsd-on" checked> <b>ZSD042</b> <small>data de criação</small></label>
-        <div class="sap-datas"><label>De <input type="date" id="sapx-zsd-de"></label><label>Até <input type="date" id="sapx-zsd-ate"></label></div>
-        <label class="check"><input type="checkbox" id="sapx-vl-on" checked> <b>VL06O</b> <small>data planejada da SM</small></label>
-        <div class="sap-datas"><label>De <input type="date" id="sapx-vl-de"></label><label>Até <input type="date" id="sapx-vl-ate"></label></div>
-      </div>
-      <div class="sap-estado" id="sapx-estado" aria-live="polite"></div>
-      <label>Repositório <input id="sapx-repo" placeholder="usuario/cockpit-logistico" required></label>
-      <label>Token do GitHub <input id="sapx-token" type="password" placeholder="github_pat_…" autocomplete="off" required></label>
-      <label class="check"><input type="checkbox" id="sapx-lembrar"> Lembrar o token neste navegador</label>
-      <p class="nota">É o mesmo token do <i>Publicar para o time</i> (Contents: Read and write). O pedido é gravado em <code>data/solicitacoes/</code>, que não dispara a publicação do painel.</p>
-      <p class="erro" id="sapx-erro" hidden></p>
-      <div class="dlg-acoes">
-        <button value="fechar" class="btn" formnovalidate>Fechar</button>
-        <button value="ok" class="btn btn-primario" id="sapx-ok">Solicitar extração</button>
-      </div>
+  <dialog id="dlg-scripts-sap" aria-labelledby="scripts-sap-titulo">
+    <form method="dialog">
+      <h2 id="scripts-sap-titulo">Scripts SAP</h2>
+      <p class="nota">Com o SAP aberto e logado, baixe o script, dê dois cliques, informe as datas e o arquivo é salvo em <code>Documentos\Cockpit_SAP</code>. Depois use <b>Importar base</b> e <b>Publicar para o time</b>.</p>
+      <p><a class="btn" href="scripts_sap/Extrair_ZSD042.vbs" download>Baixar Extrair_ZSD042.vbs</a>
+         <a class="btn" href="scripts_sap/Extrair_VL06O.vbs" download>Baixar Extrair_VL06O.vbs</a></p>
+      <pre class="leiame-sap" id="scripts-sap-leiame" tabindex="0">Carregando…</pre>
+      <div class="dlg-acoes"><button value="fechar" class="btn">Fechar</button></div>
     </form>
   </dialog>
 
