@@ -185,13 +185,20 @@ function atualizaSeloSap() {
   const m = S.sap && S.sap.meta;
   el.hidden = !m || !(m.zsd042 || m.vl06o);
   if (el.hidden) return;
-  const q = (x, nome) => (x ? `${nome} extraída ${fmtDataHora(x.data_extracao)}` : `${nome} –`);
-  el.textContent = `SAP: ${q(m.zsd042, "ZSD042")} · ${q(m.vl06o, "VL06O")}${S.sapLocal.length ? " (local)" : ""}`;
+  const q = (x, nome) => (x ? `${nome} ${fmtDataHora(x.data_extracao)}` : `${nome} –`);
+  const loc = S.sapLocal.length ? " (local)" : "";
+  el.textContent = `${q(m.zsd042, "ZSD042")} · ${q(m.vl06o, "VL06O")}${loc}`;
+  const d = (x, nome) => (x ? `${nome} extraída em ${fmtDataHora(x.data_extracao)}` : `${nome}: sem base importada`);
+  el.title = `${d(m.zsd042, "ZSD042")}\n${d(m.vl06o, "VL06O")}${loc}\nBases do SAP são importadas à parte e não entram no alarme de atualização do WMS.`;
 }
 function atualizaSeloCub() {
   const el = $("#cub-selo");
   el.hidden = !S.cub;
-  if (S.cub) el.textContent = `Cubagem: extraída ${fmtDataHora(S.cub.meta.data_extracao)}${S.cubLocal ? " (local)" : ""}`;
+  if (S.cub) {
+    const loc = S.cubLocal ? " (local)" : "";
+    el.textContent = `Cubagem ${fmtDataHora(S.cub.meta.data_extracao)}${loc}`;
+    el.title = `Base de cubagem (m³) extraída em ${fmtDataHora(S.cub.meta.data_extracao)}${loc}\nImportada cerca de 1 vez por dia; não entra no alarme de atualização do WMS.`;
+  }
 }
 
 async function carregaPublicado(silencioso = false) {
@@ -219,7 +226,8 @@ async function carregaPublicado(silencioso = false) {
 }
 
 function estadoVazio() {
-  $("#frescor-titulo").textContent = "Nenhuma base publicada";
+  $("#frescor-titulo").textContent = "WMS · sem base";
+  $("#frescor-rot").textContent = "Nenhuma base publicada";
   $("#frescor-detalhe").textContent = "Importe a exportação do Senior WMS";
   $("#frescor").dataset.nivel = "critico";
   $("#kpis").innerHTML = `<div class="cartao largo vazio" style="grid-column:1/-1">Ainda não há base publicada. Use <b>Importar base › Acompanhamento Geral (WMS)</b> (ou arraste o arquivo exportado do Senior WMS para esta página). Depois importe <b>Cubagem (WMS)</b>, <b>ZSD042 (SAP)</b> e <b>VL06O (SAP)</b> pelas outras opções do mesmo menu; no SAP, exporte com o script (<b>Scripts SAP</b>).</div>`;
@@ -234,12 +242,14 @@ function atualizaFrescor() {
   const rot = { ok: "Base atualizada", atencao: "Base desatualizando", critico: "Base desatualizada" }[nivel];
   const el = $("#frescor");
   el.dataset.nivel = nivel;
-  const rotCurto = { ok: "Atualizada", atencao: "Atenção", critico: "Desatualizada" }[nivel];
-  $("#frescor-titulo").textContent = CELULAR.matches ? `${rotCurto} · ${fmtIdade(min).replace("há ", "")}` : `${rot} · ${fmtIdade(min)}`;
+  $("#frescor-titulo").textContent = `WMS · ${CELULAR.matches ? fmtIdade(min).replace("há ", "") : fmtIdade(min)}`;
+  $("#frescor-rot").textContent = rot;
+  el.setAttribute("aria-label", `${rot}, ${fmtIdade(min)}. Ver detalhes`);
   const ult = S.historico.length ? S.historico[S.historico.length - 1] : null;
   const por = S.origem === "publicado" && ult && ult.data_extracao === S.dash.meta.data_extracao ? ` · enviada por ${ult.enviado_por}` : "";
   $("#frescor-detalhe").textContent = `Extraída do WMS em ${fmtDataHora(S.dash.meta.data_extracao)}${por}`;
-  el.title = `Verde até ${lim.verde_ate}h, amarelo até ${lim.amarelo_ate}h, vermelho acima disso.\nProcessada em ${fmtDataHora(S.dash.meta.processado_em)}.`;
+  $("#frescor-regra").textContent = `Processada em ${fmtDataHora(S.dash.meta.processado_em)}. Verde até ${lim.verde_ate}h, amarelo até ${lim.amarelo_ate}h, vermelho acima disso.`;
+  $("#frescor-pop").dataset.nivel = nivel;
   document.title = `${nivel === "ok" ? "🟢" : nivel === "atencao" ? "🟡" : "🔴"} Cockpit Logístico · ${fmtDataHora(S.dash.meta.data_extracao)}`;
   // app instalado: selo no ícone quando a base está desatualizada (Android/desktop; iOS 16.4+)
   try {
@@ -2235,13 +2245,33 @@ CELULAR.addEventListener("change", () => { aplicaModo(); render(); });
 aplicaModo();
 
 // atualizar ao tocar no selo de atualização
-$("#frescor").onclick = async () => {
+function fechaFrescor() { $("#frescor-pop").hidden = true; $("#frescor").setAttribute("aria-expanded", "false"); }
+$("#frescor").onclick = (e) => {
+  e.stopPropagation();
+  const abrir = $("#frescor-pop").hidden;
+  $("#frescor-pop").hidden = !abrir;
+  $("#frescor").setAttribute("aria-expanded", String(abrir));
+};
+document.addEventListener("click", (e) => { if (!e.target.closest(".frescor-wrap")) fechaFrescor(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("#frescor-pop").hidden) { fechaFrescor(); $("#frescor").focus(); } });
+$("#frescor-atualizar").onclick = async () => {
   const f = $("#frescor"); f.classList.add("girando");
   const d = await carregaPublicado(true);
   if (d && S.origem === "publicado") { if (!S.cubLocal) S.cub = await buscaCubagem(); if (!S.sapLocal.length) S.sap = await buscaSap(); prepara(d); render(); }
   setTimeout(() => f.classList.remove("girando"), 400);
   toast(d ? `Base de ${fmtDataHora(d.meta.data_extracao)} carregada${S.offline ? " (sem conexão)" : ""}.` : "Não foi possível buscar a base agora.");
 };
+// menu "⋯" (telas estreitas): repassa o clique para os botões originais
+function fechaMais() { $("#mais-menu").hidden = true; $("#btn-mais").setAttribute("aria-expanded", "false"); }
+$("#btn-mais").onclick = (e) => {
+  e.stopPropagation();
+  const abrir = $("#mais-menu").hidden;
+  $("#mais-menu").hidden = !abrir;
+  $("#btn-mais").setAttribute("aria-expanded", String(abrir));
+};
+$$("#mais-menu [data-alvo]").forEach((b) => (b.onclick = () => { fechaMais(); document.getElementById(b.dataset.alvo).click(); }));
+document.addEventListener("click", (e) => { if (!e.target.closest("#mais")) fechaMais(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("#mais-menu").hidden) { fechaMais(); $("#btn-mais").focus(); } });
 // voltar ao app depois de um tempo busca a base mais nova
 let saiuEm = 0;
 document.addEventListener("visibilitychange", async () => {
