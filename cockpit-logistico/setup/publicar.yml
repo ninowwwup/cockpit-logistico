@@ -5,9 +5,7 @@ name: Processar base e publicar painel
 on:
   push:
     branches: [main]
-    # Só mexer em data/entrada (bases do WMS e SAP_ZSD042_*.csv / SAP_VL06O_*.csv do robô) dispara o processamento.
-    # data/solicitacoes/** (pedido de extração do painel e status do robô) NÃO está na lista, de propósito:
-    # senão cada clique em "Solicitar extração SAP" e cada sinal de vida do robô republicaria o painel.
+    # Só mexer em data/entrada (bases do WMS e do SAP, ZSD042 e VL06O) dispara o processamento.
     paths:
       - "data/entrada/**"
       - "site/**"
@@ -58,7 +56,7 @@ jobs:
         run: python -m pytest -q
 
 
-      # Aceita o Acompanhamento Geral, a cubagem (coluna 'Cubagem (m³)') e as bases do SAP (ZSD042 e VL06O, .csv do robô
+      # Aceita o Acompanhamento Geral, a cubagem (coluna 'Cubagem (m³)') e as bases do SAP (ZSD042 e VL06O, .csv
       # ou .xlsx), todas reconhecidas pelas colunas. Chegando só uma, o cruzamento é refeito com a última das outras.
       # Reprocessa todo o histórico quando versao_regras, regras.json ou pipeline/*.py mudaram em relação ao que o
       # painel publicado registrou (meta.hash_pipeline) -- não depende do diff do último commit.
@@ -84,7 +82,7 @@ jobs:
           fi
           git commit -m "Base processada em $(TZ=America/Sao_Paulo date '+%d/%m %H:%M') por ${GITHUB_ACTOR}"
 
-          # push com até 3 tentativas: se main andou (upload pelo painel, sinal de vida do robô), busca e reaplica;
+          # push com até 3 tentativas: se main andou (upload pelo painel), busca e reaplica;
           # se o rebase conflitar nos arquivos gerados (data/publicado, índice do histórico), descarta o commit local
           # e REPROCESSA em cima da ponta nova (a entrada ainda está lá), depois tenta de novo.
           for tentativa in 1 2 3; do
