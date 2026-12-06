@@ -15,7 +15,7 @@ const S = {
   sap: null,              // sap.json (publicado ou importado): ZSD042 e VL06O cruzadas com o WMS
   sapLocal: [],           // bases SAP importadas e ainda não publicadas: { tipo, arquivo, anon, nomeAnon, nomeEnvio }
   ped: { busca: "", status: "TODOS", prazo: "TODOS", mud: "TODOS", transp: "TODOS", wms: "TODOS", corte: false, canais: null, centros: null, ord: "idade", dir: -1, pag: 0 },
-  vis: { canais: [], centros: [], ordem: "fluxo", wms: null },   // filtros próprios da Visão (etapas e lead time)
+  vis: { canais: [], centros: [], ordem: "fluxo", wms: null, e0Aberta: false },   // filtros próprios da Visão (etapas e lead time); e0Aberta = etapa 0 expandida
 };
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -579,6 +579,78 @@ function filtroVisaoTxt() {
   const p = [...(S.ped.canais || []).map((c) => NOME_CANAL[c] || c), ...(S.ped.centros || [])];
   return p.length ? p.join(" + ") : "";
 }
+// Etapa 0: remessas criadas no SAP (ZSD042) que ainda não entraram no WMS: pendentes de integração + bloqueadas no SAP.
+// Respeita os filtros do topo e os chips da Visão (centro = Centro WMS, ou o do SAP quando vazio). Não entra no total do WMS.
+const E0_NOME = "0. Aguardando entrada no WMS";
+function etapa0Dados() {
+  const sd = sapD();
+  if (!sd || !S.sap.zsd042) return null;
+  const st = sapStatus(), cruza = !!(S.sap.zsd042.cobertura && S.sap.zsd042.cobertura.cruzado_com_wms);
+  const at = sd.cfg.idade_pendente_atencao_horas ?? 4, cr = sd.cfg.idade_pendente_critica_horas ?? 24;
+  const cen = (r) => String(r["Centro WMS"] || r["Centro SAP"] || ""), dep = (r) => String(r["Depósito WMS"] || r["Depósito SAP"] || "");
+  const f = S.filtros;
+  const rows = sd.rem.filter((r) => (r["Status SAP"] === st.bloqueada || (cruza && r["Status SAP"] === st.pendente)) &&
+    (f.canal === "TODOS" || r.Canal === f.canal) && (f.centro === "TODOS" || cen(r) === String(f.centro)) && (f.deposito === "TODOS" || dep(r) === String(f.deposito)) &&
+    (!S.vis.canais.length || S.vis.canais.includes(r.Canal)) && (!S.vis.centros.length || S.vis.centros.map(String).includes(cen(r))))
+    .sort((a, b) => (b.idade ?? -Infinity) - (a.idade ?? -Infinity));
+  const z = { rows, cruza, at, cr, cen, crit: 0, aten: 0, rec: 0, semIdade: 0, bloq: 0 };
+  rows.forEach((r) => {
+    if (r["Status SAP"] === st.bloqueada) z.bloq++;
+    else if (r.idade == null) z.semIdade++;
+    else if (r.idade >= cr) z.crit++;
+    else if (r.idade >= at) z.aten++;
+    else z.rec++;
+  });
+  z.pend = z.crit + z.aten + z.rec + z.semIdade; z.tot = rows.length;
+  return z;
+}
+const IC_CHEV = `<svg class="chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M4 2.5 7.5 6 4 9.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+function linhaEtapa0(z, maxTot) {
+  const sub = "Criada no SAP, ainda não está no WMS";
+  if (!z) return `<li class="etapa etapa0 muda"><div class="etapa0-cab">
+      <div class="etapa-nome"><b>${E0_NOME}</b><small>Importe a ZSD042 para ver</small></div>
+      <div class="etapa-barra"><span class="etapa-trilho"></span><span class="etapa-total">–</span></div>
+      <div class="etapa-sev"><span class="sev sev-nada">sem base do SAP</span></div></div></li>`;
+  const segs = [[z.crit, "var(--sev-late)"], [z.aten, "var(--sev-risk)"], [z.rec, "var(--sev-ok)"], [z.semIdade, "var(--axis)"], [z.bloq, "var(--sev-bloq)"]]
+    .filter(([n]) => n > 0).map(([n, cor]) => `<i style="width:${(n / (z.tot || 1)) * 100}%;background:${cor}"></i>`).join("");
+  const larg = Math.max((z.tot / maxTot) * 100, z.tot ? 1.5 : 0);
+  const pendCls = z.crit ? "sev-late" : z.aten ? "sev-risk" : "sev-ok";
+  const pendTit = `Pendentes de integração por idade: ${fmt(z.crit)} crítica (≥ ${z.cr}h) · ${fmt(z.aten)} atenção (≥ ${z.at}h) · ${fmt(z.rec)} recente${z.semIdade ? ` · ${fmt(z.semIdade)} sem data` : ""}`;
+  const chips = !z.tot ? `<span class="sev sev-nada">nenhuma remessa aguardando</span>`
+    : [z.pend ? `<span class="sev ${pendCls}" title="${esc(pendTit)}">${fmt(z.pend)} pendente${z.pend === 1 ? "" : "s"} de integração</span>` : "",
+       z.bloq ? `<span class="sev sev-bloq" title="Remessas na lista bloqueada do SAP (bloqueio de faturamento)">${fmt(z.bloq)} bloqueada${z.bloq === 1 ? "" : "s"} no SAP</span>` : ""].join("");
+  const nota = z.cruza ? "" : `<span class="etapa0-nota">sem base do WMS para cruzar: só as bloqueadas no SAP</span>`;
+  const abre = z.tot > 0, aberta = abre && S.vis.e0Aberta;
+  const rot = `${E0_NOME}: ${fmt(z.tot)} remessas, ${fmt(z.pend)} pendentes de integração, ${fmt(z.bloq)} bloqueadas no SAP`;
+  const nome = `${abre ? IC_CHEV : ""}<span class="etapa0-tit"><b>${E0_NOME}</b><small>${sub}</small>${nota}</span>`;
+  const barra = `<span class="etapa-trilho"><span class="etapa-fill" style="width:${larg}%">${segs}</span></span><span class="etapa-total">${fmt(z.tot)}</span>`;
+  const cab = abre
+    ? `<button type="button" class="etapa-nome" data-e0="1" aria-expanded="${aberta}" aria-controls="etapa0-det" title="Mostrar ou esconder as remessas">${nome}</button>
+       <button type="button" class="etapa-barra" data-e0="1" aria-expanded="${aberta}" aria-controls="etapa0-det" aria-label="${esc(rot)}. Mostrar ou esconder a lista">${barra}</button>`
+    : `<div class="etapa-nome">${nome}</div><div class="etapa-barra">${barra}</div>`;
+  if (!abre) return `<li class="etapa etapa0"><div class="etapa0-cab">${cab}<div class="etapa-sev">${chips}</div></div></li>`;
+  const st = sapStatus(), MAX = 300, vis = z.rows.slice(0, MAX);
+  const umCanal = S.vis.canais.length === 1 ? S.vis.canais[0] : "";
+  const tr = (r) => {
+    const b = r["Status SAP"] === st.bloqueada;
+    return `<tr><td>${esc(r.Remessa)}</td><td><span class="pill"><i style="background:${b ? "var(--sev-bloq)" : "var(--critical)"}"></i>${b ? "Bloqueada no SAP" : "Pendente de integração"}</span></td>
+      <td>${esc(NOME_CANAL[r.Canal] || r.Canal || "–")}</td><td>${esc(z.cen(r) || "–")}</td><td>${r["Criada em"] ? fmtDataHoraCompleta(r["Criada em"]) : "–"}</td><td class="num">${sapIdadePill(r)}</td>
+      <td class="corta" title="${esc(r.Transportadora ?? "")}">${esc(r.Transportadora ?? "–")}</td><td class="corta" title="${esc(r.Bloqueio ?? "")}">${esc(r.Bloqueio || "–")}</td></tr>`;
+  };
+  const det = `<div class="etapa0-det" id="etapa0-det" ${aberta ? "" : "inert"}><div class="etapa0-det-in">
+      <div class="etapa0-det-cab"><span>${fmt(z.tot)} remessa${z.tot === 1 ? "" : "s"}, da mais antiga para a mais nova${z.tot > MAX ? ` · mostrando as ${MAX} mais antigas` : ""} · idade até a extração da ZSD042</span>
+        <a href="#sap" data-sap-canal="${esc(umCanal)}">Ver na Integração SAP</a></div>
+      <div class="tabela-wrap etapa0-tab"><table class="t"><thead><tr><th>Remessa</th><th>Status</th><th>Canal</th><th>Centro</th><th>Criada em</th><th class="num">Idade</th><th>Transportadora</th><th>Bloqueio</th></tr></thead>
+        <tbody>${vis.map(tr).join("")}</tbody></table></div></div></div>`;
+  return `<li class="etapa etapa0${aberta ? " aberta" : ""}" data-e0li="1"><div class="etapa0-cab">${cab}<div class="etapa-sev">${chips}</div></div>${det}</li>`;
+}
+function alternaEtapa0(li) {
+  const ab = !li.classList.contains("aberta");
+  S.vis.e0Aberta = ab;
+  li.classList.toggle("aberta", ab);
+  $$("[data-e0]", li).forEach((b) => b.setAttribute("aria-expanded", ab));
+  const det = $(".etapa0-det", li); if (det) det.inert = !ab;
+}
 function renderEtapas() {
   const regras = S.dash.regras, st = regras.status_no_acompanhamento;
   const base = filtra(T.etapaFonte);
@@ -605,12 +677,13 @@ function renderEtapas() {
     const porCanal = regras.ordem_canais.map((c) => { const rc = r.filter((x) => x.Canal === c); return { c, tot: soma(rc, "pedidos"), late: soma(rc.filter((x) => x.situacao === "Atrasado"), "pedidos") }; }).filter((x) => x.tot);
     return { s, i, tot, late, risk, ok, fora: n("Faturado fora do prazo"), porCanal, prazo: i < 4 };
   });
-  const maxTot = Math.max(...lin.map((l) => l.tot), 1);
+  const e0 = etapa0Dados();
+  const maxTot = Math.max(...lin.map((l) => l.tot), e0 ? e0.tot : 0, 1);
   const topo = lin.filter((l) => l.prazo && (l.late || l.risk)).sort((a, b) => b.late - a.late || b.risk - a.risk)[0];
   if (S.vis.ordem === "urgencia") lin = [...lin].sort((a, b) => b.late - a.late || b.risk - a.risk || b.tot - a.tot);
   const totGeral = lin.reduce((a, l) => a + l.tot, 0), lateGeral = lin.reduce((a, l) => a + l.late, 0), riskGeral = lin.reduce((a, l) => a + l.risk, 0);
   const pz = regras.prazos_faturamento_horas || {};
-  $("#g-etapas-sub").textContent = `${fmt(totGeral)} pedidos · ${fmt(lateGeral)} atrasados · ${fmt(riskGeral)} em risco · prazo ${Object.entries(pz).filter(([c]) => canaisOpc.includes(c)).map(([c, h]) => `${NOME_CANAL[c] || c} ${h}h`).join(" · ")}`;
+  $("#g-etapas-sub").textContent = `${fmt(totGeral)} pedidos · ${fmt(lateGeral)} atrasados · ${fmt(riskGeral)} em risco · prazo ${Object.entries(pz).filter(([c]) => canaisOpc.includes(c)).map(([c, h]) => `${NOME_CANAL[c] || c} ${h}h`).join(" · ")}${e0 && e0.tot ? ` · ${fmt(e0.tot)} aguardando entrada no WMS` : ""}`;
 
   const linha = (l) => {
     const urg = topo && topo.s === l.s;
@@ -635,8 +708,9 @@ function renderEtapas() {
       </button>
       <div class="etapa-sev">${chips}</div></li>`;
   };
-  $("#g-etapas").innerHTML = totGeral || algum
-    ? `<ol class="etapas">${lin.map(linha).join("")}</ol><div class="etapas-leg"><span><i style="background:var(--sev-late)"></i>Atrasado: passou do prazo do canal</span><span><i style="background:var(--sev-risk)"></i>Em risco: consumiu ${Math.round((regras.prazo_risco_pct ?? 0.75) * 100)}% do prazo</span><span><i style="background:var(--sev-ok)"></i>No prazo</span><span><i style="background:var(--a2)"></i>Aguardando coleta (etapa 5)</span></div>`
+  const legE0 = e0 ? `<span><i style="background:var(--sev-bloq)"></i>Bloqueada no SAP (etapa 0)</span><span>Etapa 0, pendente de integração: vermelho ≥ ${e0.cr}h, âmbar ≥ ${e0.at}h desde a criação</span>` : "";
+  $("#g-etapas").innerHTML = totGeral || algum || (e0 && e0.tot)
+    ? `<ol class="etapas">${linhaEtapa0(e0, maxTot)}${lin.map(linha).join("")}</ol><div class="etapas-leg"><span><i style="background:var(--sev-late)"></i>Atrasado: passou do prazo do canal</span><span><i style="background:var(--sev-risk)"></i>Em risco: consumiu ${Math.round((regras.prazo_risco_pct ?? 0.75) * 100)}% do prazo</span><span><i style="background:var(--sev-ok)"></i>No prazo</span><span><i style="background:var(--a2)"></i>Aguardando coleta (etapa 5)</span>${legE0}</div>`
     : `<div class="vazio">Nenhum pedido em aberto para este filtro.</div>`;
 }
 (() => {
@@ -644,6 +718,11 @@ function renderEtapas() {
   raiz.addEventListener("click", (e) => {
     const fc = e.target.closest("[data-fc]"), fz = e.target.closest("[data-fz]"), li = e.target.closest("[data-limpa]"), od = e.target.closest("[data-ordem]"), et = e.target.closest("[data-etapa]");
     const alterna = (arr, v) => (arr.includes(v) ? arr.filter((x) => x !== v) : [...arr, v]);
+    const e0 = e.target.closest("li[data-e0li]");
+    if (e0) {   // etapa 0: expande/recolhe a lista na própria linha (cliques dentro da lista não recolhem)
+      if (!e.target.closest(".etapa0-det, a")) alternaEtapa0(e0);
+      return;
+    }
     if (fc) S.vis.canais = alterna(S.vis.canais, fc.dataset.fc);
     else if (fz) S.vis.centros = alterna(S.vis.centros, fz.dataset.fz);
     else if (li) S.vis = { ...S.vis, canais: [], centros: [] };

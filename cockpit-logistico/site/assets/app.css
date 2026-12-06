@@ -44,6 +44,9 @@
   --sev-late-soft: color-mix(in srgb, var(--critical) 12%, var(--surface-1));
   --sev-risk-soft: color-mix(in srgb, var(--warning) 16%, var(--surface-1));
   --sev-ok-soft: color-mix(in srgb, var(--good) 11%, var(--surface-1));
+  /* bloqueada no SAP (etapa 0): violeta, distinto das severidades e dos canais */
+  --sev-bloq: #7a5ad8; --sev-bloq-ink: #5a3cb4;
+  --sev-bloq-soft: color-mix(in srgb, var(--sev-bloq) 13%, var(--surface-1));
   --chip-min: 32px;
 }
 :root[data-theme="dark"] .viz-root {
@@ -75,6 +78,8 @@
   --shadow: 0 1px 0 rgba(255,255,255,.03) inset, 0 12px 30px -20px rgba(0, 0, 0, .7);
   --elev-2: 0 12px 32px rgba(0, 0, 0, .55);
   --sev-ok-ink: #53c556; --sev-risk-ink: #fbb315; --sev-late-ink: #ff7b7c;
+  --sev-bloq: #9c86f4; --sev-bloq-ink: #c2b4ff;
+  --sev-bloq-soft: color-mix(in srgb, #9c86f4 16%, #0F2141);
 }
 
 * { box-sizing: border-box; }
@@ -691,6 +696,27 @@ button.kpi, .kpi.clicavel { text-align: left; font: inherit; color: inherit; cur
 .etapas-leg span { display: inline-flex; align-items: center; gap: 6px; }
 .etapas-leg i { width: 10px; height: 10px; border-radius: 3px; }
 .ordem { display: inline-flex; gap: 2px; }
+/* etapa 0: aguardando entrada no WMS (ZSD042), expande na própria linha */
+.sev-bloq { color: var(--sev-bloq-ink); background: var(--sev-bloq-soft); }
+.etapa.etapa0 { display: block; border: 1px dashed color-mix(in srgb, var(--sev-bloq) 45%, var(--border)); }
+.etapa0 span.sev { cursor: default; }
+.etapa0-cab { display: grid; grid-template-columns: minmax(150px, 230px) minmax(0, 1fr) auto; gap: var(--sp-3); align-items: center; }
+.etapa0 .etapa-nome { grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 6px; }
+.etapa0 div.etapa-nome, .etapa0 div.etapa-barra { cursor: default; }
+.etapa0-tit { display: grid; gap: 2px; min-width: 0; }
+.etapa0-nota { font-size: var(--fs-2xs); color: var(--sev-risk-ink); }
+.etapa0 .chev { width: 14px; height: 14px; margin-top: 3px; color: var(--text-secondary); transition: transform .2s ease; }
+.etapa0.aberta .chev { transform: rotate(90deg); }
+.etapa0.aberta { background: var(--surface-2); }
+.etapa0.muda, .etapa0.muda .etapa-nome b, .etapa0.muda .etapa-total { color: var(--text-secondary); }
+.etapa0-det { display: grid; grid-template-rows: 0fr; visibility: hidden; transition: grid-template-rows .25s ease, visibility 0s linear .25s; }
+.etapa0.aberta .etapa0-det { grid-template-rows: 1fr; visibility: visible; transition: grid-template-rows .25s ease, visibility 0s; }
+.etapa0-det-in { overflow: hidden; min-height: 0; min-width: 0; }
+.etapa0-det-cab { display: flex; flex-wrap: wrap; gap: var(--sp-1) var(--sp-3); justify-content: space-between; align-items: baseline; font-size: var(--fs-xs); color: var(--text-secondary); padding: var(--sp-3) 4px var(--sp-2); }
+.etapa0-det-cab a { color: var(--brand); font-weight: 600; }
+.etapa0-tab { max-height: 320px; border: 1px solid var(--border); background: var(--surface-1); }
+.etapa0-tab table.t td, .etapa0-tab table.t th { padding: 6px 10px; }
+@media (prefers-reduced-motion: reduce) { .etapa0-det, .etapa0.aberta .etapa0-det, .etapa0 .chev { transition: none; } }
 
 /* lead time por etapa */
 table.lt td.barra-lt { width: 38%; min-width: 120px; }
@@ -703,6 +729,7 @@ table.lt td.barra-lt { width: 38%; min-width: 120px; }
 
 @media (max-width: 1020px) {
   .etapa { grid-template-columns: minmax(0, 1fr); gap: var(--sp-1); }
+  .etapa0-cab { grid-template-columns: minmax(0, 1fr); gap: var(--sp-1); }
   .etapa-sev { justify-content: flex-start; }
 }
 @media (max-width: 760px) {
