@@ -8,7 +8,7 @@ Painel gerencial publicado no GitHub Pages. A cada nova exportação do Senior W
 
 | Jeito | Quando usar |
 |---|---|
-| **1. Pela própria página** → *Importar base* (ou arrastar o arquivo) | Ver na hora. Aceita, em qualquer notebook, o **Acompanhamento Geral**, a **cubagem**, a **ZSD042** e a **VL06O** (`.csv` do robô ou `.xlsx` original do SAP), reconhecidos pelas colunas. **Se o robô do SAP não funcionar, exporte manualmente no SAP e use Importar base.** O tratamento roda no navegador, com o mesmo código Python. Depois, **Publicar para o time** envia a base ao GitHub (precisa de token, ver abaixo). |
+| **1. Pela própria página** → *Importar base* (ou arrastar o arquivo) | Ver na hora. Aceita, em qualquer notebook, o **Acompanhamento Geral**, a **cubagem**, a **ZSD042** e a **VL06O** (`.csv` ou `.xlsx` original do SAP), reconhecidos pelas colunas. O tratamento roda no navegador, com o mesmo código Python. Depois, **Publicar para o time** envia a base ao GitHub (precisa de token, ver abaixo). |
 | **2. Pelo site do GitHub** → pasta `data/entrada/` → *Add file › Upload files* | Só com arquivo **já sem a coluna Destinatário** (repositório público: tudo que entra fica no histórico do git). Prefira o jeito 1, que remove os nomes automaticamente. |
 | **3. Local** → `python pipeline/processar.py --arquivo Exportacao_x.csv --build-site _site` | Testes e desenvolvimento. |
 
@@ -51,7 +51,7 @@ Duas exportações do SAP, cruzadas com o WMS pela **Remessa = Pedido de Venda**
 | **ZSD042** | remessas **liberadas** para embarque e **bloqueadas** para faturamento (Tipo de Lista, Bloq.Fat.Fornecimento, Incoterms, Canal distribuição, Centro/Depósito do SAP, transportadora em `Nome.1`) | colunas `Remessa`, `Tipo de Lista` e `Canal distribuição` |
 | **VL06O** | remessas de saída com o status da saída de mercadorias (SM): `St.mov.mercadorias` C = Concluído, A = Aberto (não faturado), mais `Data SM` (realizada se C, planejada se A) e o Centro/Depósito da remessa | colunas `Remessa` e `St.mov.mercadorias` |
 
-O tipo vem **das colunas**, nunca do nome do arquivo. Entram o `.csv` do robô (`;`, UTF-8 com BOM, decimal com vírgula) e o `.xlsx` original do SAP, por *Importar base* ou arrastando o arquivo, ou em `data/entrada/`. O horário de extração é o número do nome (`SAP_ZSD042_<epoch ms>.csv`); sem ele vale o horário do processamento. No navegador o `.xlsx` usa o `openpyxl`, carregado sob demanda no Pyodide.
+O tipo vem **das colunas**, nunca do nome do arquivo. Entram o `.csv` (`;`, UTF-8 com BOM, decimal com vírgula) e o `.xlsx` original do SAP, por *Importar base* ou arrastando o arquivo, ou em `data/entrada/`. O horário de extração é o número do nome (`SAP_ZSD042_<epoch ms>.csv`); sem ele vale o horário do processamento. No navegador o `.xlsx` usa o `openpyxl`, carregado sob demanda no Pyodide.
 
 **Fora do alarme de atualização:** como a cubagem, o topo mostra em tom neutro *SAP: ZSD042 extraída dd/mm hh:mm · VL06O extraída dd/mm hh:mm*. Não há verde/amarelo/vermelho para elas.
 
@@ -74,22 +74,17 @@ Aba **Transferências** (transportadora O PROPRIO), cruzada com a VL06O pela rem
 
 Na VL06O o cockpit usa só **`St.mov.mercadorias`** (status) e **`Data SM`** (data da saída de mercadorias): com status **C** (concluído), a *Data SM* vale como **Saída Mercads.** (data efetiva); com **A** (aberto) a *Data SM* é só a data **planejada** e *Saída Mercads.* fica vazia. Não é preciso incluir *Data de criação*, *Data efetiva SM* nem *Incoterms* no layout da VL06O (se vierem, são ignoradas, sem aviso): o **FOB vem do Incoterm da ZSD042, pela Remessa**. A VL06O só cobre a faixa de *Data SM* pedida: transferências fora dela ficam *Sem VL06O*.
 
-### Pedir a extração pelo painel (cockpit → robô)
-Botão **Extração SAP** (junto de Importar base, só no computador): escolha **De/Até** da ZSD042 (data de criação; padrão: últimos 7 dias até hoje) e da VL06O (data planejada da SM; padrão: de hoje a hoje + 7 dias) e clique em **Solicitar extração**. Os últimos intervalos ficam lembrados no navegador. O painel usa o mesmo token do *Publicar para o time* e grava:
+### Como atualizar as bases do SAP
+As bases ZSD042 e VL06O são extraídas **manualmente** pelo analista, com scripts do SAP GUI, no próprio notebook:
 
-```
-cockpit-logistico/data/solicitacoes/extracao_sap.json          pedido (painel → robô)
-cockpit-logistico/data/solicitacoes/extracao_sap_status.json   resposta (robô → painel)
-```
-```json
-{"id": "2026-12-05T10:15:00Z-ab12", "solicitado_em": "2026-12-05T10:15:00Z", "solicitado_por": "<login>",
- "transacoes": {"ZSD042": {"de": "2026-12-01", "ate": "2026-12-05"}, "VL06O": {"de": "2026-12-05", "ate": "2026-12-12"}}}
-```
-Uma transação pode faltar (só a outra é extraída). O robô responde no status com `estado` (`recebido` → `extraindo` → `enviando` → `concluido` ou `erro`), `mensagem`, `robo_visto_em` (sinal de vida) e o andamento de cada transação. O painel consulta o status a cada ~20 s enquanto o pedido está pendente (para depois de 30 min) e mostra *Solicitado → Extraindo → Concluído/Erro* e **"robô visto há…"**, com aviso se passar de 2 h.
+1. Deixe o **SAP aberto e logado**.
+2. No cockpit, clique em **Scripts SAP** (cabeçalho) e baixe `Extrair_ZSD042.vbs` e `Extrair_VL06O.vbs` (as instruções estão em `scripts_sap/LEIAME.txt`).
+3. Dê **dois cliques** no script e informe as datas; o arquivo é salvo em `Documentos\Cockpit_SAP`.
+4. No cockpit, **Importar base** (para ver na hora) e **Publicar para o time**.
 
-Quando termina, o robô envia `SAP_ZSD042_<epoch ms>.csv` e `SAP_VL06O_<epoch ms>.csv` para `data/entrada/` (já sem cliente, preço, recebedor e usuário; o pipeline anonimiza de novo). **Só `data/entrada/` dispara o processamento**: `data/solicitacoes/**` não está nos `paths` do workflow, para que pedido e status não republiquem o painel. Chegando só uma base SAP, o cruzamento é refeito com a última da outra, e uma base nova do WMS refaz o cruzamento com as últimas bases SAP.
+Uma base SAP sozinha refaz o cruzamento com a última da outra, e uma base nova do WMS refaz o cruzamento com as últimas bases SAP.
 
-Parâmetros em `config/regras.json › sap` (canais, rótulos dos status, margem da cobertura, idade que muda a cor da pendência, intervalos padrão e tempos de consulta, colunas a esvaziar).
+Parâmetros em `config/regras.json › sap` (canais, rótulos dos status, margem da cobertura, idade que muda a cor da pendência, colunas a esvaziar).
 
 ## Visão gerencial (aba Visão)
 
@@ -129,7 +124,6 @@ data/historico_sap/AAAA-MM-DD/HHMM__<arquivo>/
     tratada.csv.gz    1 linha por remessa
     meta.json         tipo (zsd042 ou vl06o), arquivo, extração e qualidade
 data/publicado/sap.json       ZSD042 e VL06O cruzadas com a última base principal (o que o site mostra)
-data/solicitacoes/            pedido de extração do painel e status do robô (não dispara o workflow)
 ```
 
 ### Publicar para o time e configurar um notebook
@@ -152,7 +146,7 @@ Sem configuração, o botão *Enviar base* avisa *Abra o link da equipe uma vez 
 - **Lista branca, não lista negra.** Do que é enviado e guardado no repositório (base crua do WMS, cubagem, ZSD042 e VL06O) só sobram as colunas que o pipeline realmente usa, em `colunas_publicaveis` (`config/regras.json`). Qualquer outra coluna, inclusive uma nova que o WMS/SAP passe a exportar (valor da NF, cidade/UF, observação, usuários, CNPJ, nome do cliente, preço...), é **descartada**. Para o Cockpit passar a usar uma coluna nova, ela precisa entrar nessa lista.
 - **Uma única anonimização** (`cockpit.anonimizar`), com os mesmos argumentos no navegador (*Publicar para o time*) e no pipeline. Não há chave para desligá-la.
 - **Nome de cliente nunca vai para o GitHub.** Na base crua do WMS o `Destinatário` vira o marcador `(CLIENTE)` (`privacidade.marcador_cliente`); só o destinatário interno (`destinatarios_internos`) de uma transferência (transportadora em `transportadoras_excluidas`) é mantido. Lista de internos vazia = ninguém é interno. Como o marcador conta como cliente de fora ("Retirada pelo cliente"), reprocessar a crua anonimizada dá o mesmo resultado que a original.
-- Na **cubagem** ficam só Pedido de Venda, Nota Fiscal, Carga, Cubagem (m³), Transportadora, Status da Nota Fiscal e Cadastrada em. Nas bases do **SAP** (ZSD042 / VL06O) ficam só as colunas da lista (Remessa, tipo de lista, datas, canal, quantidade, centro, depósito, transportadora `Nome.1`, incoterm...). O robô SAP também descarta as demais na origem (`robo/parse_sap.py › MANTER`, conferido por teste contra o `regras.json`).
+- Na **cubagem** ficam só Pedido de Venda, Nota Fiscal, Carga, Cubagem (m³), Transportadora, Status da Nota Fiscal e Cadastrada em. Nas bases do **SAP** (ZSD042 / VL06O) ficam só as colunas da lista (Remessa, tipo de lista, datas, canal, quantidade, centro, depósito, transportadora `Nome.1`, incoterm...).
 - **Arquivo que não passa no tratamento** não trava o pipeline: é apagado da entrada (a crua tem dados pessoais e não pode ser commitada) e só o nome e o motivo vão para `data/rejeitados/log.json`. O painel mostra *N arquivo(s) rejeitado(s): motivo*.
 - **Base parcial**: se a base principal nova tem menos de `sanidade_base.minimo_pct_linhas_anterior` das linhas da anterior, ela fica no histórico mas **não substitui o painel**, que mostra *Base parcial recebida às hh:mm (N linhas) — mantida a base anterior*. A próxima base normal volta ao normal; `--aceitar-base-parcial` força a publicação.
 - **Reprocessamento automático**: o workflow reprocessa o histórico quando `versao_regras`, `config/regras.json` ou `pipeline/*.py` mudam em relação ao `meta.hash_pipeline` registrado no painel publicado (e não pelo diff do último commit). Os testes rodam antes de processar e publicar.
