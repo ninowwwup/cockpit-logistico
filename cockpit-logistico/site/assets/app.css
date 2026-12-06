@@ -27,6 +27,7 @@
   --r-hoje: #1857C8; --r-ontem: #8DBDF2;
   --a1: #9CC6F5; --a2: #4A93EA; --a3: #1B64BE; --a4: #0E3D7E;
   --heat: 24, 87, 200;
+  --heat-pos: 214, 88, 30;   /* saldo positivo do mapa de calor (fila cresce): laranja, oposto ao azul */
   --good: #0aac23; --warning: #fbb315; --serious: #f18a59; --critical: #dc3c3d;
   --up-good: #006c10; --down-bad: #b42324;
   --shadow: 0 1px 2px rgba(10, 47, 110, .06), 0 10px 28px -18px rgba(10, 47, 110, .35);
@@ -74,6 +75,7 @@
   --r-hoje: #5B96F7; --r-ontem: #2A5596;
   --a1: #1F4E93; --a2: #2E73D0; --a3: #5AA0F0; --a4: #A7CDF7;
   --heat: 76, 141, 246;
+  --heat-pos: 241, 138, 89;
   --up-good: #53c556; --down-bad: #ff7b7c;
   --shadow: 0 1px 0 rgba(255,255,255,.03) inset, 0 12px 30px -20px rgba(0, 0, 0, .7);
   --elev-2: 0 12px 32px rgba(0, 0, 0, .55);
@@ -740,6 +742,32 @@ table.lt td.barra-lt { width: 38%; min-width: 120px; }
   .secao-cab { margin-top: 0; }
 }
 @media (max-width: 380px) { .kpi.hero .valor { font-size: 36px; } }
+
+/* ------------------------------------------------ novas visões: coleta, integração SAP, mapa de calor, VL06O */
+.sev-txt.late { color: var(--sev-late-ink); font-weight: 600; }
+table.t tr.linha-forte td { font-weight: 600; background: color-mix(in srgb, var(--surface-2) 60%, transparent); }
+.sub-linha { padding-left: 18px; color: var(--text-secondary); }
+.sub-linha::before { content: "↳ "; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+table.heat { width: 100%; border-collapse: separate; border-spacing: 2px; table-layout: fixed; font-size: var(--fs-2xs); font-variant-numeric: tabular-nums; }
+table.heat th { color: var(--text-secondary); font-weight: 500; text-align: center; padding: 0 0 2px; }
+table.heat thead th:first-child, table.heat tbody th { width: 34px; text-align: left; font-size: var(--fs-xs); color: var(--text-primary); }
+table.heat td { height: 26px; border-radius: 4px; padding: 0; cursor: help; }
+table.heat .tot { width: 46px; text-align: right; color: var(--text-primary); font-weight: 600; cursor: default; padding-left: 4px; }
+.heat-leg { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: var(--fs-xs); color: var(--text-secondary); margin-bottom: var(--sp-2); }
+.heat-escala { display: inline-block; width: 120px; height: 10px; border-radius: 3px; border: 1px solid var(--border); }
+.heat-escala.seq { background: linear-gradient(90deg, rgba(var(--heat), .1), rgba(var(--heat), .95)); }
+.heat-escala.div { background: linear-gradient(90deg, rgba(var(--heat), .95), var(--surface-2) 50%, rgba(var(--heat-pos), .95)); }
+.tfp-grade { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: var(--sp-4); align-items: start; }
+#t-tfp tr[aria-selected="true"] td { background: var(--brand-soft); }
+@media (max-width: 1020px) { .tfp-grade { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 760px) {
+  table.heat { border-spacing: 1px; }
+  table.heat td { height: 22px; border-radius: 2px; }
+  table.heat thead th:first-child, table.heat tbody th { width: 26px; }
+  table.heat .tot { width: 42px; font-size: 10.5px; }
+  .heat-escala { width: 80px; }
+}
 
 /* impressão: papel claro, sem navegação nem ações, cartões inteiros por página */
 @media print {
