@@ -1,6 +1,6 @@
 {
   "_comentario": "Parâmetros de tratamento da base Senior WMS. Edite aqui para mudar regras sem mexer no código.",
-  "versao_regras": "2026-12-06",
+  "versao_regras": "2026-12-06.2",
 
   "transportadoras_excluidas": ["O PROPRIO"],
   "destinatarios_internos": ["SPRINGER CARRIER LTDA"],
@@ -63,8 +63,15 @@
     "incoterm_fob": "FOB",
     "margem_cobertura_horas": 0,
     "idade_pendente_atencao_horas": 4,
-    "idade_pendente_critica_horas": 24
+    "idade_pendente_critica_horas": 24,
+    "_integracao": "Tempo de integração SAP → WMS (criação da remessa na ZSD042 → Cadastrada em no WMS): % de remessas acima deste alvo, em horas.",
+    "integracao_alvo_horas": 4
   },
+
+  "_coleta": "Prazo de coleta (Faturado em → Expedido em) por transportadora, aba Transportadoras: pedidos faturados esperando há mais que coleta_alvo_horas contam como acima do alvo.",
+  "coleta_alvo_horas": 24,
+  "_heatmap": "Entrada × separação por hora (Visão): média por dia da semana nas últimas heatmap_semanas semanas completas da base.",
+  "heatmap_semanas": 4,
 
   "dias_leadtime": 7,
   "dias_series": 21,
