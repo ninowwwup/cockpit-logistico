@@ -643,6 +643,156 @@ def recalcular_leadtime(lt: dict, status_wms=None, canais=None, centros=None, de
     return out
 
 
+def _quantis(vals: np.ndarray, pesos: np.ndarray | None = None) -> dict:
+    """n, mediana e p90 (interpolação linear, como o pandas e o painel) de valores com repetição opcional."""
+    v = np.repeat(np.asarray(vals, dtype="float64"), np.asarray(pesos, dtype="int64")) if pesos is not None else np.asarray(vals, dtype="float64")
+    v = v[~np.isnan(v)]
+    if not v.size:
+        return {"n": 0, "mediana": None, "p90": None}
+    return {"n": int(v.size), "mediana": round(float(np.quantile(v, 0.5)), 2), "p90": round(float(np.quantile(v, 0.9)), 2)}
+
+
+# ----------------------------------------------------------------------------- prazo de coleta por transportadora
+RESOLUCAO_COLETA_MIN = 5
+
+
+def _coleta_por_transportadora(b: pd.DataFrame, ref, regras: dict) -> dict:
+    """Prazo de coleta (Faturado em → Expedido em) por transportadora. O PROPRIO não está na base tratada (vai para
+    a aba Transferências), então fica de fora aqui.
+
+    - expedidos: pedidos da base com faturamento e expedição; tempo em minutos (negativo = inconsistente, fora);
+    - aguardando: faturados sem expedição (cancelados fora); idade da espera até a data de extração.
+    Formato compacto para o painel recalcular mediana/p90 com os filtros de canal/centro/depósito: dimensões em
+    dicionário e linhas [canal, centro, depósito, transportadora, minutos, pedidos], com os minutos arredondados a
+    RESOLUCAO_COLETA_MIN e linhas iguais somadas. Nada identifica o pedido."""
+    alvo = float(regras.get("coleta_alvo_horas", 24))
+    ref = pd.Timestamp(ref)
+    x = b.assign(Transportadora=b["Transportadora"].fillna(SEM_TRANSPORTADORA))
+    fat = x["Faturado em"].notna()
+    cancel = x["Status Cockpit"].astype(str).str.startswith("7.")
+    min_exp = (x["Expedido em"] - x["Faturado em"]).dt.total_seconds() / 60
+    com_exp = fat & x["Expedido em"].notna()
+    inconsist = com_exp & (min_exp < 0)
+    m_exp = com_exp & (min_exp >= 0)
+    m_ag = fat & x["Expedido em"].isna() & ~cancel
+    min_ag = ((ref - x["Faturado em"]).dt.total_seconds() / 60).clip(lower=0)
+    cols = ["Canal", "Centro", "Depósito", "Transportadora"]
+    sel = x[m_exp | m_ag]
+    dims = {}
+    cod = pd.DataFrame(index=sel.index)
+    for col in cols:
+        cat = sel[col].fillna("(vazio)").astype(str)
+        dims[col] = sorted(cat.unique())
+        cod[col] = cat.map({v: i for i, v in enumerate(dims[col])}).astype(int)
+
+    def compacta(mask, minutos):
+        mk = mask.loc[sel.index]
+        y = cod[mk].copy()
+        if y.empty:
+            return []
+        r = RESOLUCAO_COLETA_MIN
+        y["min"] = ((minutos.loc[sel.index][mk] / r).round() * r).astype(int)
+        g = y.groupby(list(y.columns)).size()
+        return [[int(v) for v in k] + [int(n)] for k, n in g.items()]
+
+    return {
+        "alvo_horas": alvo,
+        "dims": dims,
+        "cols": [*cols, "min", "pedidos"],
+        "unidade": "min",
+        "resolucao_min": RESOLUCAO_COLETA_MIN,
+        "expedidos": compacta(m_exp, min_exp),
+        "aguardando": compacta(m_ag, min_ag),
+        "inconsistentes": int(inconsist.sum()),
+        "janela": {"inicio": _iso(x.loc[m_exp, "Faturado em"].min()), "fim": _iso(x.loc[m_exp, "Expedido em"].max())},
+    }
+
+
+def resumir_coleta(coleta: dict, canais=None, centros=None, depositos=None) -> list[dict]:
+    """Uma linha por transportadora para o recorte pedido (listas; None = sem filtro), da pior para a melhor:
+    mais pedidos aguardando acima do alvo, depois maior p90 de coleta. Mesma conta que o painel faz no navegador."""
+    d = coleta["dims"]
+
+    def idx(col, vals):
+        return None if vals is None else {i for i, v in enumerate(d[col]) if v in set(vals)}
+    sel = [(0, idx("Canal", canais)), (1, idx("Centro", centros)), (2, idx("Depósito", depositos))]
+    ok = lambda r: all(s is None or r[i] in s for i, s in sel)
+    alvo_min = coleta["alvo_horas"] * 60
+    por: dict = {}
+    for tipo in ("expedidos", "aguardando"):
+        for r in coleta[tipo]:
+            if ok(r):
+                por.setdefault(d["Transportadora"][r[3]], {"expedidos": [], "aguardando": []})[tipo].append((r[4], r[5]))
+    out = []
+    for nome, g in por.items():
+        e, a = g["expedidos"], g["aguardando"]
+        se = _quantis([m / 60 for m, _ in e], [n for _, n in e]) if e else _quantis([])
+        sa = _quantis([m / 60 for m, _ in a], [n for _, n in a]) if a else _quantis([])
+        out.append({"transportadora": nome, "expedidos": se["n"], "mediana_h": se["mediana"], "p90_h": se["p90"],
+                    "aguardando": sa["n"], "idade_mediana_h": sa["mediana"],
+                    "idade_max_h": round(max(m for m, _ in a) / 60, 2) if a else None,
+                    "acima_alvo": int(sum(n for m, n in a if m > alvo_min))})
+    out.sort(key=lambda o: (-o["acima_alvo"], -(o["p90_h"] if o["p90_h"] is not None else -1), -o["aguardando"], o["transportadora"]))
+    return out
+
+
+# ----------------------------------------------------------------------------- entrada × separação por hora
+DIAS_SEMANA = ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"]
+
+
+def _entrada_separacao(b: pd.DataFrame, dia_ref, regras: dict) -> dict:
+    """Pedidos que entraram (Cadastrada em: o 'Emitido em' do E-commerce não tem hora) e separações concluídas
+    (Separado em) por dia da semana × hora, nas últimas `heatmap_semanas` semanas completas antes do dia da extração
+    (o dia da extração, parcial, fica de fora; a janela não começa antes do 1º dia completo da base).
+    `dias_por_semana` diz quantas vezes cada dia da semana aparece na janela: o painel divide para ter a média."""
+    semanas = int(regras.get("heatmap_semanas", 4))
+    fim = pd.Timestamp(dia_ref).normalize()
+    ini = fim - pd.Timedelta(days=7 * semanas)
+    cad = b["Cadastrada em"]
+    if cad.notna().any():
+        p = cad.min()
+        ini = max(ini, p.normalize() + (pd.Timedelta(days=1) if p > p.normalize() else pd.Timedelta(0)))
+    dias = pd.date_range(ini, fim - pd.Timedelta(days=1), freq="D")
+    n_dias = [int((dias.day_of_week == i).sum()) for i in range(7)]
+    dims = ["Canal", "Centro", "Depósito"]
+    partes = []
+    for nome, col in (("entrada", "Cadastrada em"), ("separacao", "Separado em")):
+        t = b[col]
+        m = t.notna() & (t >= ini) & (t < fim)
+        x = b.loc[m, dims].assign(dia_semana=t[m].dt.day_of_week.astype(int), hora=t[m].dt.hour.astype(int))
+        partes.append(x.groupby([*dims, "dia_semana", "hora"], dropna=False).size().rename(nome))
+    cubo = pd.concat(partes, axis=1).fillna(0).astype(int).reset_index() if any(len(p) for p in partes) else \
+        pd.DataFrame(columns=[*dims, "dia_semana", "hora", "entrada", "separacao"])
+    return {
+        "semanas": semanas,
+        "inicio": ini.strftime("%Y-%m-%d") if len(dias) else None,
+        "fim": (fim - pd.Timedelta(days=1)).strftime("%Y-%m-%d") if len(dias) else None,
+        "dias_semana": DIAS_SEMANA,
+        "dias_por_semana": n_dias,
+        "coluna_entrada": "Cadastrada em",
+        "coluna_separacao": "Separado em",
+        "cubo": _registros(cubo),
+    }
+
+
+def media_entrada_separacao(es: dict, canais=None) -> dict:
+    """Média por dia da semana × hora de entrada, separação e saldo (entrada − separação) para os canais pedidos.
+    Devolve {'entrada': 7×24, 'separacao': 7×24, 'saldo': 7×24}. Mesma conta do painel."""
+    out = {k: [[0.0] * 24 for _ in range(7)] for k in ("entrada", "separacao")}
+    cols = es["cubo"]["cols"]
+    for linha_ in es["cubo"]["rows"]:
+        r = dict(zip(cols, linha_))
+        if canais is not None and r["Canal"] not in canais:
+            continue
+        for k in out:
+            out[k][int(r["dia_semana"])][int(r["hora"])] += float(r[k])
+    for k in out:
+        out[k] = [[(v / es["dias_por_semana"][d]) if es["dias_por_semana"][d] else 0.0 for v in linha]
+                  for d, linha in enumerate(out[k])]
+    out["saldo"] = [[e - s for e, s in zip(le, ls)] for le, ls in zip(out["entrada"], out["separacao"])]
+    return out
+
+
 def construir_dashboard(base: pd.DataFrame, qualidade: dict, data_ext: datetime,
                         regras: dict, nome_arquivo: str = "", anterior: pd.DataFrame | None = None,
                         ext_anterior: datetime | None = None,
@@ -879,6 +1029,8 @@ def construir_dashboard(base: pd.DataFrame, qualidade: dict, data_ext: datetime,
         "transp_mix": _registros(transp_mix),
         "ate_faturar": _registros(ate_faturar),
         "transferencias": transf_pub,
+        "coleta": _coleta_por_transportadora(b, ref, regras),
+        "entrada_separacao": _entrada_separacao(b, dia_ref, regras),
         "pedidos_abertos": pedidos,
     }
 
@@ -1143,6 +1295,7 @@ SAP_PADRAO = {
     "status_sm": {"C": "Concluído", "A": "Aberto (não faturado)", "sem": "Sem VL06O"},
     "incoterm_fob": "FOB", "margem_cobertura_horas": 0,
     "idade_pendente_atencao_horas": 4, "idade_pendente_critica_horas": 24,
+    "integracao_alvo_horas": 4,
 }
 COLS_ZSD = ["Remessa", "Criada em", "Tipo doc.vendas", "Transportadora", "Incoterm", "Escritório de vendas",
             "Centro SAP", "Depósito SAP", "Canal cód.", "Canal", "Lista", "Bloqueio", "Itens", "Qtd"]
@@ -1343,7 +1496,8 @@ def wms_para_sap(dash: dict | None, tratada: pd.DataFrame | None = None) -> dict
         return None
     ped = None
     if tratada is not None:
-        ped = tratada[[c for c in ("Pedido de Venda", "Canal", "Centro", "Depósito", "Status Cockpit") if c in tratada.columns]].copy()
+        ped = tratada[[c for c in ("Pedido de Venda", "Canal", "Centro", "Depósito", "Status Cockpit", "Cadastrada em")
+                       if c in tratada.columns]].copy()
     return {"pedidos": ped, "transferencias": _df_registros(dash.get("transferencias")),
             "fora_do_escopo": list(((dash.get("qualidade") or {}).get("pedidos_fora_do_escopo")) or []),
             "inicio": ((dash.get("meta") or {}).get("periodo_base") or {}).get("inicio"),
@@ -1364,6 +1518,73 @@ def _df_do_json(b: dict | None) -> dict | None:
     return {"df": df, "meta": b["meta"]}
 
 
+def _integracao_sap(z: pd.DataFrame, idx: pd.DataFrame, alvo: float) -> dict:
+    """Tempo de integração SAP → WMS: horas da criação da remessa no SAP ('Criada em' da ZSD042) até o cadastro do
+    pedido no WMS ('Cadastrada em'), só para remessas que estão nas duas bases (qualquer lista). Negativo (cadastro
+    antes da criação) = inconsistente, fora das contas. Por canal (do SAP) e centro do SAP, com 'TODOS' nos totais."""
+    cad = pd.to_datetime(z["Remessa"].map(idx["Cadastrada em"]) if "Cadastrada em" in idx.columns else pd.Series(pd.NaT, index=z.index),
+                         errors="coerce")
+    h = (cad - z["_t"]).dt.total_seconds() / 3600
+    ambos = cad.notna() & z["_t"].notna()
+    ok = ambos & (h >= 0)
+    y = pd.DataFrame({"Canal": z["Canal"].fillna("(sem canal)"), "Centro": z["Centro SAP"].fillna("(sem centro)"), "h": h})[ok]
+
+    def st(s):
+        q = _quantis(s.values)
+        acima = int((s > alvo).sum())
+        return {"remessas": q["n"], "mediana_h": q["mediana"], "p90_h": q["p90"], "acima_alvo": acima,
+                "pct_acima": round(acima / q["n"], 4) if q["n"] else None}
+    grupos = []
+    if len(y):
+        grupos.append({"Canal": "TODOS", "Centro": "TODOS", **st(y["h"])})
+        for canal, g in y.groupby("Canal"):
+            grupos.append({"Canal": canal, "Centro": "TODOS", **st(g["h"])})
+            for centro, gc in g.groupby("Centro"):
+                grupos.append({"Canal": canal, "Centro": centro, **st(gc["h"])})
+    return {"alvo_horas": alvo, "remessas_nas_duas_bases": int(ambos.sum()), "inconsistentes": int((ambos & (h < 0)).sum()),
+            "janela": {"inicio": _iso(z["_t"].min()), "fim": _iso(z["_t"].max())}, "grupos": grupos}
+
+
+def _plano_vl06o(vl: dict, chaves_transf: set) -> dict:
+    """VL06O por dia da Data SM × centro × status da SM (C concluído, A aberto) × se a remessa é uma transferência
+    do WMS (O PROPRIO). 'hoje' = dia da extração da VL06O: atrasada = Data SM antes de hoje e status A."""
+    v = vl["df"]
+    dia = v["Data SM"].map(lambda x: x[:10] if isinstance(x, str) and x else None)
+    st = v["Status SM"].map(lambda s: s if s in ("A", "C") else "?")
+    y = pd.DataFrame({"data": dia, "Centro": v["Centro SAP"].fillna("(sem centro)"), "status": st,
+                      "transf": v["Remessa"].isin(chaves_transf)})
+    sem_data = int(y["data"].isna().sum())
+    y = y[y["data"].notna()]
+    g = (y.groupby(["data", "Centro", "status", "transf"]).size().rename("remessas").reset_index()
+         if len(y) else pd.DataFrame(columns=["data", "Centro", "status", "transf", "remessas"]))
+    return {"hoje": str(vl["meta"].get("data_extracao") or "")[:10] or None, "sem_data_sm": sem_data,
+            "transferencias_wms": int(y["transf"].sum()), "cubo": _registros(g)}
+
+
+def resumir_plano_vl06o(plano: dict, so_transferencias: bool = False) -> dict:
+    """Por centro: concluídas, abertas, atrasadas (Data SM < hoje e A) e % de aderência = concluídas / planejadas
+    com Data SM até hoje (inclusive). Mesma conta do painel."""
+    hoje = plano["hoje"]
+    out: dict = {}
+    for r in (dict(zip(plano["cubo"]["cols"], x)) for x in plano["cubo"]["rows"]):
+        if so_transferencias and not r["transf"]:
+            continue
+        o = out.setdefault(r["Centro"], {"concluidas": 0, "abertas": 0, "atrasadas": 0, "ate_hoje": 0, "concluidas_ate_hoje": 0})
+        n = int(r["remessas"])
+        if r["status"] == "C":
+            o["concluidas"] += n
+        elif r["status"] == "A":
+            o["abertas"] += n
+            if hoje and r["data"] < hoje:
+                o["atrasadas"] += n
+        if hoje and r["data"] <= hoje and r["status"] in ("A", "C"):
+            o["ate_hoje"] += n
+            o["concluidas_ate_hoje"] += n if r["status"] == "C" else 0
+    for o in out.values():
+        o["aderencia"] = round(o["concluidas_ate_hoje"] / o["ate_hoje"], 4) if o["ate_hoje"] else None
+    return out
+
+
 def montar_sap(zsd: dict | None, vl: dict | None, wms: dict | None, regras: dict) -> dict:
     """Cruza a última ZSD042 e a última VL06O com a base do WMS e monta o sap.json.
 
@@ -1378,7 +1599,7 @@ def montar_sap(zsd: dict | None, vl: dict | None, wms: dict | None, regras: dict
         if cruza and wms.get("inicio") else None
 
     # ---- WMS: chave -> centro / depósito / etapa
-    idx = pd.DataFrame(columns=["Centro", "Depósito", "Status Cockpit"])
+    idx = pd.DataFrame(columns=["Centro", "Depósito", "Status Cockpit", "Cadastrada em"])
     if cruza:
         partes = []
         for k in ("pedidos", "transferencias"):
@@ -1386,7 +1607,9 @@ def montar_sap(zsd: dict | None, vl: dict | None, wms: dict | None, regras: dict
             if x is not None and len(x):
                 x = x.copy()
                 x["_k"] = _chave_doc(x["Pedido de Venda"])
-                partes.append(x.dropna(subset=["_k"]).reindex(columns=["_k", "Centro", "Depósito", "Status Cockpit"]))
+                x = x.dropna(subset=["_k"]).reindex(columns=["_k", "Centro", "Depósito", "Status Cockpit", "Cadastrada em"])
+                x["Cadastrada em"] = pd.to_datetime(x["Cadastrada em"], errors="coerce")
+                partes.append(x)
         if partes:
             idx = pd.concat(partes).drop_duplicates("_k", keep="last").set_index("_k")
 
@@ -1431,6 +1654,7 @@ def montar_sap(zsd: dict | None, vl: dict | None, wms: dict | None, regras: dict
             "mapa_centros": _registros(mapa) if mapa is not None else None,
             "cobertura": {"inicio_wms": ext_wms.strftime("%Y-%m-%dT%H:%M:%S") if ext_wms is not None else None,
                           "cruzado_com_wms": cruza},
+            "integracao": _integracao_sap(z, idx, float(cfg["integracao_alvo_horas"])) if cruza else None,
         }
 
     # ---- transferências (O PROPRIO) x VL06O
@@ -1462,6 +1686,16 @@ def montar_sap(zsd: dict | None, vl: dict | None, wms: dict | None, regras: dict
             "fob": int(fob.sum()), "com_incoterm": int(t["Incoterm"].notna().sum()),
         }
 
+    plano = None
+    if vl:
+        chaves_tf = set(_chave_doc(tf["Pedido de Venda"]).dropna()) if tf is not None and len(tf) else set()
+        plano = _plano_vl06o(vl, chaves_tf)
+    qual = {"zsd042": (zsd["meta"].get("qualidade") if zsd else None),
+            "vl06o": (vl["meta"].get("qualidade") if vl else None)}
+    integ = (zsd_out or {}).get("integracao")
+    if integ:
+        qual["integracao"] = {"inconsistentes": integ["inconsistentes"]}
+
     bases = {}  # as bases tratadas seguem no sap.json para refazer o cruzamento no navegador (VL06O: só o necessário)
     for nome, b in (("zsd042", zsd), ("vl06o", vl)):
         if b:
@@ -1485,13 +1719,14 @@ def montar_sap(zsd: dict | None, vl: dict | None, wms: dict | None, regras: dict
                           "inicio": wms.get("inicio")} if wms else None,
             "config": {"status": st, "status_sm": smr, "incoterm_fob": cfg["incoterm_fob"],
                        "idade_pendente_atencao_horas": cfg["idade_pendente_atencao_horas"],
-                       "idade_pendente_critica_horas": cfg["idade_pendente_critica_horas"]},
+                       "idade_pendente_critica_horas": cfg["idade_pendente_critica_horas"],
+                       "integracao_alvo_horas": cfg["integracao_alvo_horas"]},
         },
-        "qualidade": {"zsd042": (zsd["meta"].get("qualidade") if zsd else None),
-                      "vl06o": (vl["meta"].get("qualidade") if vl else None)},
+        "qualidade": qual,
         "zsd042": zsd_out,
         "transferencias": tf_out,
         "transferencias_resumo": tf_res,
+        "vl06o_plano": plano,
         "bases": bases,
     }
 
