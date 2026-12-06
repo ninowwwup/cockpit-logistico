@@ -170,7 +170,7 @@ async function atualizaCubPublicada() {
   // só troca em silêncio se for coerente com a base na tela (mesma principal) ou uma cubagem nova
   if ((c.meta.principal && c.meta.principal.data_extracao === S.dash.meta.data_extracao) || !S.cub || c.meta.data_extracao !== S.cub.meta.data_extracao) { S.cub = c; render(); }
 }
-// SAP (ZSD042 + VL06O): arquivo à parte, atualizado por importação (script SAP + Importar base). Não existir não é erro.
+// SAP (ZSD042 + VL06O): arquivo à parte, atualizado por importação (script SAP + Importar base › ZSD042/VL06O). Não existir não é erro.
 async function buscaSap() {
   try { const r = await fetch("data/sap.json", { cache: "no-store" }); return r.ok ? await r.json() : null; } catch { return null; }
 }
@@ -222,7 +222,7 @@ function estadoVazio() {
   $("#frescor-titulo").textContent = "Nenhuma base publicada";
   $("#frescor-detalhe").textContent = "Importe a exportação do Senior WMS";
   $("#frescor").dataset.nivel = "critico";
-  $("#kpis").innerHTML = `<div class="cartao largo vazio" style="grid-column:1/-1">Ainda não há base publicada. Use <b>Importar base</b> ou arraste o arquivo exportado do Senior WMS para esta página. Vale também para a cubagem e para a ZSD042 e a VL06O do SAP: exporte no SAP com o script (<b>Scripts SAP</b>) e use <b>Importar base</b>.</div>`;
+  $("#kpis").innerHTML = `<div class="cartao largo vazio" style="grid-column:1/-1">Ainda não há base publicada. Use <b>Importar base › Acompanhamento Geral (WMS)</b> (ou arraste o arquivo exportado do Senior WMS para esta página). Depois importe <b>Cubagem (WMS)</b>, <b>ZSD042 (SAP)</b> e <b>VL06O (SAP)</b> pelas outras opções do mesmo menu; no SAP, exporte com o script (<b>Scripts SAP</b>).</div>`;
 }
 
 // ============================================================ flag de atualização
@@ -1211,7 +1211,7 @@ function renderCubagem() {
     $("#cub-sub").textContent = "";
     $("#cub-cobertura").innerHTML = "";
     CUB.copia = null;
-    cont.innerHTML = `<div class="vazio">Ainda não há base de cubagem.<br>Importe a exportação <b>Acompanhamento Saída por Nota Fiscal</b> do Senior WMS${MODO_CONSULTA() ? " (peça a quem atualiza o painel no computador)" : " com <b>Importar base</b> ou arrastando o arquivo"}. Ela é reconhecida pela coluna <b>Cubagem (m³)</b> e basta ser importada cerca de 1 vez por dia.</div>`;
+    cont.innerHTML = `<div class="vazio">Ainda não há base de cubagem.<br>Importe a exportação <b>Acompanhamento Saída por Nota Fiscal</b> do Senior WMS${MODO_CONSULTA() ? " (peça a quem atualiza o painel no computador)" : " com <b>Importar base › Cubagem (WMS)</b> ou arrastando o arquivo"}. Ela é reconhecida pela coluna <b>Cubagem (m³)</b> e basta ser importada cerca de 1 vez por dia.</div>`;
     return;
   }
   const m = c.meta, cruz = CUB.modo === "cruzado";
@@ -1451,7 +1451,7 @@ function renderTransf() {
   const periodoVl = vl && vl.data_sm_min ? ` · VL06O cobre a Data SM de ${fmtDiaISO(vl.data_sm_min)} a ${fmtDiaISO(vl.data_sm_max)}` : "";
   const kSm = vl
     ? kpi({ rotulo: "Concluídas × Pendentes", valor: `${fmt(nC)} × ${fmt(nA)}`, det: `saída de mercadorias concluída × aberta (não faturada) · ${fmt(nS)} sem VL06O${periodoVl}` })
-    : kpi({ rotulo: "Concluídas × Pendentes", valor: "–", det: "VL06O ainda não importada. Exporte no SAP com o script (Baixar scripts SAP) e use Importar base" });
+    : kpi({ rotulo: "Concluídas × Pendentes", valor: "–", det: "VL06O ainda não importada. Exporte no SAP com o script (Baixar scripts SAP) e use Importar base › VL06O (SAP)" });
   const kFob = kpi({ rotulo: "Transferências FOB", valor: S.sap ? fmt(nFob) : "–", acao: "fob",
     det: !S.sap ? "sem dados do SAP: importe a ZSD042 ou a VL06O" : "Incoterm da ZSD042, pela Remessa · clique para ver a lista" });
   $("#tf-kpis").innerHTML = [
@@ -1486,7 +1486,7 @@ function renderTransf() {
 // "Por origem" com o destino: centro/depósito da VL06O de cada remessa (origem → destino)
 function renderTfDestino(todas, abertas, exp) {
   const cont = $("#t-tf-destino");
-  if (!S.sap || !S.sap.meta.vl06o) { cont.innerHTML = `<p class="nota">O destino de cada remessa (centro e depósito) vem da VL06O. Importe-a para ver origem → destino. Exporte no SAP com o script (Baixar scripts SAP) e use Importar base.</p>`; return; }
+  if (!S.sap || !S.sap.meta.vl06o) { cont.innerHTML = `<p class="nota">O destino de cada remessa (centro e depósito) vem da VL06O. Importe-a para ver origem → destino. Exporte no SAP com o script (Baixar scripts SAP) e use Importar base › VL06O (SAP).</p>`; return; }
   const m = new Map();
   for (const t of todas) {
     const k = `${t.Centro} / ${t["Depósito"]}→${t.destino || "(sem VL06O)"}`;
@@ -1604,7 +1604,7 @@ function renderSap() {
   const limpa = () => { ["#sap-canais", "#t-sap", "#sap-nota", "#t-sap-mapa"].forEach((s) => ($(s).innerHTML = "")); $("#sap-mapa-cartao").hidden = true; $("#sap-sub").textContent = ""; };
   if (!sd || !S.sap.zsd042) {
     limpa();
-    $("#sap-kpis").innerHTML = `<div class="cartao largo vazio" style="grid-column:1/-1">${S.sap ? "Só a VL06O foi carregada." : "Ainda não há dados do SAP."} Para ver as remessas pendentes de integração e as bloqueadas, importe a <b>ZSD042</b> (e a <b>VL06O</b>). <b>Exporte no SAP com o script (Baixar scripts SAP) e use Importar base</b>.</div>`;
+    $("#sap-kpis").innerHTML = `<div class="cartao largo vazio" style="grid-column:1/-1">${S.sap ? "Só a VL06O foi carregada." : "Ainda não há dados do SAP."} Para ver as remessas pendentes de integração e as bloqueadas, importe a <b>ZSD042</b> (e a <b>VL06O</b>). <b>Exporte no SAP com o script (Scripts SAP) e use Importar base › ZSD042 (SAP) ou VL06O (SAP)</b>.</div>`;
     return;
   }
   const canal = S.filtros.canal;
@@ -1930,14 +1930,26 @@ function progresso(i, nota) {
   $("#prog-passos").innerHTML = PASSOS.map((p, k) => `<li class="${k < i ? "ok" : k === i ? "ativo" : ""}">${p}</li>`).join("");
   if (nota) $("#prog-nota").textContent = nota;
 }
-function importar(arquivo) {
+const NOME_BASE = { base: "Acompanhamento Geral (WMS)", cubagem: "Cubagem (WMS)", sap_zsd042: "ZSD042 (SAP)", sap_vl06o: "VL06O (SAP)" };
+// esperado = base escolhida no menu (o arquivo é conferido pelas colunas); null = arrastado: detecta e pede confirmação
+function importar(arquivo, esperado = null) {
   if (!arquivo || MODO_CONSULTA()) return;
   progresso(0, "Na primeira importação o navegador baixa o Python (~15 s). As próximas são bem mais rápidas.");
   worker ??= new Worker("assets/worker.js");
   worker.onmessage = (e) => {
     const m = e.data;
     if (m.tipo === "passo") progresso(m.i);
-    if (m.tipo === "erro") { $("#progresso").hidden = true; toast(`Não foi possível processar: ${m.msg}`); console.error(m.msg); }
+    if (m.tipo === "invalido") { $("#progresso").hidden = true; toast(m.msg); return; }
+    if (m.tipo === "detectado") {
+      $("#progresso").hidden = true;
+      const nome = NOME_BASE[m.det];
+      const q = m.det === "base"
+        ? `Não reconheci este arquivo como cubagem, ZSD042 ou VL06O. Importar "${arquivo.name}" como ${nome}?`
+        : `Este arquivo parece ser ${nome}. Importar "${arquivo.name}" como ${nome}?`;
+      if (confirm(q)) importar(arquivo, m.det); else toast("Importação cancelada.");
+      return;
+    }
+    if (m.tipo === "erro") { $("#progresso").hidden = true; toast(`${m.base}: falha ao ${m.passo}. ${m.msg}`); console.error(m.base, m.passo, m.msg); }
     if (m.tipo === "ok") {
       $("#progresso").hidden = true;
       if (m.kind === "sap") {
@@ -1945,7 +1957,7 @@ function importar(arquivo) {
         const zsd = m.tipo_sap === "sap_zsd042";
         const nomeEnvio = /\d{13}/.test(arquivo.name) ? m.nomeAnon : `SAP_${zsd ? "ZSD042" : "VL06O"}_${Date.now()}.csv`;
         S.sapLocal = [...S.sapLocal.filter((x) => x.tipo !== m.tipo_sap), { tipo: m.tipo_sap, arquivo, anon: m.anon, nomeAnon: m.nomeAnon, nomeEnvio }];
-        if (!S.dash) { toast(`${zsd ? "ZSD042" : "VL06O"} lida. Importe também a base do Acompanhamento Geral para cruzar com o WMS.`); return; }
+        if (!S.dash) { toast(`${zsd ? "ZSD042" : "VL06O"} lida, mas não há base do Acompanhamento Geral (WMS) carregada nem publicada para cruzar. Importe-a em Importar base › Acompanhamento Geral (WMS).`); return; }
         $(`.abas button[data-aba="${zsd ? "sap" : "transf"}"]`).click();
         render();
         toast(`${zsd ? "ZSD042" : "VL06O"} ${arquivo.name} processada em ${nf1.format(m.segundos)} s.`);
@@ -1954,7 +1966,7 @@ function importar(arquivo) {
       if (m.kind === "cubagem") {
         S.cub = JSON.parse(m.cub);
         S.cubLocal = { arquivo, anon: m.anon, nomeAnon: m.nomeAnon };
-        if (!S.dash) return toast("Cubagem lida. Importe também a base do Acompanhamento Geral para ver o cruzamento.");
+        if (!S.dash) return toast("Cubagem lida, mas não há base do Acompanhamento Geral (WMS) carregada nem publicada para cruzar. Importe-a em Importar base › Acompanhamento Geral (WMS).");
         S.sub = "cubagem"; CUB.modo = "cruzado";
         $('.abas button[data-aba="transp"]').click();   // mostra a cubagem na hora (a aba renderiza)
         render();
@@ -1974,9 +1986,42 @@ function importar(arquivo) {
   const cub = S.cub ? JSON.stringify(S.cub) : null;
   const sap = S.sap ? JSON.stringify(S.sap) : null;
   const tratada = S.origem === "local" && S.local ? S.local.csv : null;   // base tratada na tela (senão o worker usa a publicada)
-  arquivo.arrayBuffer().then((buf) => worker.postMessage({ nome: arquivo.name, buf, dash, cub, sap, tratada }, [buf]));
+  arquivo.arrayBuffer().then((buf) => worker.postMessage({ nome: arquivo.name, buf, dash, cub, sap, tratada, esperado, acao: esperado ? null : "detectar" }, [buf]));
 }
-$("#arquivo").onchange = (e) => { importar(e.target.files[0]); e.target.value = ""; };
+// menu "Importar base": uma opção por base, cada uma com o seu seletor de arquivo
+let tipoEscolhido = null;
+function fechaMenuImp() { $("#imp-menu").hidden = true; $("#btn-importar").setAttribute("aria-expanded", "false"); }
+function ultimaCarga(tipo) {
+  const loc = (b) => (b ? " (local, ainda não publicada)" : "");
+  if (tipo === "base") return S.dash ? `Última: extraída ${fmtDataHora(S.dash.meta.data_extracao)}${loc(S.origem === "local")}` : "Ainda não carregada";
+  if (tipo === "cubagem") return S.cub ? `Última: extraída ${fmtDataHora(S.cub.meta.data_extracao)}${loc(S.cubLocal)}` : "Ainda não carregada";
+  const q = S.sap && S.sap.meta[tipo === "sap_zsd042" ? "zsd042" : "vl06o"];
+  return q ? `Última: extraída ${fmtDataHora(q.data_extracao)}${loc(S.sapLocal.some((x) => x.tipo === tipo))}` : "Ainda não carregada";
+}
+$("#btn-importar").onclick = (e) => {
+  e.stopPropagation();
+  const abrir = $("#imp-menu").hidden;
+  if (abrir) $$(".imp-ult").forEach((el) => (el.textContent = ultimaCarga(el.dataset.ult)));
+  $("#imp-menu").hidden = !abrir;
+  if (abrir) {   // abre para o lado em que há espaço (o botão pode estar na ponta esquerda quando o cabeçalho quebra linha)
+    const m = $("#imp-menu"), r = $("#imp").getBoundingClientRect();
+    m.style.top = `${Math.round(r.bottom + 8)}px`;   // no celular o menu é fixo, de borda a borda (ver app.css)
+    const sobraEsq = r.right - m.offsetWidth >= 8;
+    m.style.left = sobraEsq ? "auto" : "0"; m.style.right = sobraEsq ? "0" : "auto";
+    if (!sobraEsq) { const x = r.left + m.offsetWidth - (innerWidth - 8); m.style.left = x > 0 ? `${-x}px` : "0"; }
+    if (innerWidth <= 760) { m.style.left = "12px"; m.style.right = "12px"; } else m.style.top = "";
+  }
+  $("#btn-importar").setAttribute("aria-expanded", String(abrir));
+};
+$$(".imp-item").forEach((b) => (b.onclick = () => {
+  tipoEscolhido = b.dataset.tipo;
+  $("#arquivo").accept = b.dataset.accept;
+  fechaMenuImp();
+  $("#arquivo").click();
+}));
+document.addEventListener("click", (e) => { if (!e.target.closest("#imp")) fechaMenuImp(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("#imp-menu").hidden) { fechaMenuImp(); $("#btn-importar").focus(); } });
+$("#arquivo").onchange = (e) => { const t = tipoEscolhido; tipoEscolhido = null; if (t) importar(e.target.files[0], t); e.target.value = ""; };
 let arrasto = 0;
 addEventListener("dragenter", (e) => { if (!MODO_CONSULTA() && [...e.dataTransfer.types].includes("Files")) { arrasto++; $("#soltar").hidden = false; } });
 addEventListener("dragleave", () => { if (--arrasto <= 0) { arrasto = 0; $("#soltar").hidden = true; } });

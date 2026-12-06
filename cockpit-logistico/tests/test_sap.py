@@ -406,3 +406,26 @@ def test_remessa_de_pedido_removido_pela_regra_de_deposito_nao_e_pendente(regras
     assert list(z.index) == ["8000000009"] and z.loc["8000000009", "Status SAP"] == "0. Pendente de integração no WMS"
     resumo = tab(sap["zsd042"]["resumo"])
     assert resumo.loc[resumo["Status SAP"] == "Integrada no WMS", "remessas"].sum() == 2
+
+
+# ----------------------------------------------------------------------------- botão de importação explícito
+def test_validar_tipo_aceita_o_arquivo_certo_em_cada_botao():
+    assert cockpit.validar_tipo(zsd_csv([zl("1")]), "a.csv", "sap_zsd042") == ("sap_zsd042", None)
+    assert cockpit.validar_tipo(vl_csv([vl("1")]), "a.csv", "sap_vl06o") == ("sap_vl06o", None)
+    assert cockpit.validar_tipo(csv_bytes([linha("1")]), "a.csv", "base") == ("base", None)
+
+
+def test_validar_tipo_aponta_o_botao_certo_quando_o_arquivo_e_outro():
+    det, msg = cockpit.validar_tipo(vl_csv([vl("1")]), "a.csv", "sap_zsd042")
+    assert det == "sap_vl06o" and "parece ser VL06O (SAP), não ZSD042 (SAP)" in msg and "use o botão VL06O" in msg
+    det, msg = cockpit.validar_tipo(zsd_csv([zl("1")]), "a.csv", "base")
+    assert det == "sap_zsd042" and "use o botão ZSD042" in msg
+    det, msg = cockpit.validar_tipo(csv_bytes([linha("1")]), "a.csv", "sap_vl06o")
+    assert det == "base" and "não parece ser VL06O (SAP)" in msg and "St.mov.mercadorias" in msg
+    det, msg = cockpit.validar_tipo(xlsx([zl("1")], COLS_ZSD), "zsd042.xlsx", "sap_vl06o")
+    assert det == "sap_zsd042" and "use o botão ZSD042" in msg
+
+
+def test_validar_tipo_rejeita_tipo_desconhecido():
+    with pytest.raises(ValueError):
+        cockpit.validar_tipo(b"", "a.csv", "outro")

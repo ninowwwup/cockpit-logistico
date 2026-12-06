@@ -354,6 +354,22 @@ dialog label.check { display: flex; align-items: center; gap: 8px; font-weight: 
 }
 .toast button { background: none; border: 0; color: #9EE0FF; font: inherit; font-weight: 700; cursor: pointer; white-space: nowrap; }
 
+/* ------------------------------------------------ menu "Importar base" (uma opção por base) */
+.imp { position: relative; }
+.imp-seta { width: 14px !important; height: 14px !important; margin-left: -2px; }
+.imp-menu {
+  position: absolute; right: 0; top: calc(100% + 8px); z-index: 60; width: min(360px, calc(100vw - 24px));
+  background: var(--surface-1); color: var(--text-primary); border: 1px solid var(--border); border-radius: 12px;
+  box-shadow: 0 12px 32px rgba(0,0,0,.25); padding: 6px; display: grid; gap: 2px;
+}
+.imp-menu[hidden] { display: none; }
+@media (max-width: 760px) { .imp-menu { position: fixed; width: auto; max-height: calc(100vh - 90px); overflow-y: auto; } }
+.imp-item { display: grid; gap: 2px; text-align: left; padding: 9px 11px; border: 0; border-radius: 8px; background: none; color: inherit; font: inherit; cursor: pointer; white-space: normal; }
+.imp-item:hover, .imp-item:focus-visible { background: var(--surface-2); }
+.imp-item strong { font-size: 13.5px; }
+.imp-desc { font-size: 12px; color: var(--text-secondary, var(--text-primary)); opacity: .85; }
+.imp-ult { font-size: 12px; font-weight: 600; color: var(--brand, #0A5BC4); }
+
 /* ------------------------------------------------ modo consulta (celular / app instalado): só leitura */
 .consulta .so-desktop { display: none !important; }
 

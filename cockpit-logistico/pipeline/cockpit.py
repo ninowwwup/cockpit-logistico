@@ -315,6 +315,36 @@ def detectar_tipo(conteudo: bytes, nome_arquivo: str = "") -> str:
     return "base"
 
 
+NOMES_TIPO = {
+    "base": "Acompanhamento Geral (WMS)",
+    "cubagem": "Cubagem (WMS)",
+    "sap_zsd042": "ZSD042 (SAP)",
+    "sap_vl06o": "VL06O (SAP)",
+}
+_BOTAO_TIPO = {"base": "Acompanhamento Geral", "cubagem": "Cubagem", "sap_zsd042": "ZSD042", "sap_vl06o": "VL06O"}
+_COLUNAS_TIPO = {
+    "base": "as colunas do Acompanhamento Geral",
+    "cubagem": "a coluna Cubagem (m³)",
+    "sap_zsd042": "as colunas Remessa, Tipo de Lista e Canal distribuição",
+    "sap_vl06o": "as colunas Remessa e St.mov.mercadorias",
+}
+
+
+def validar_tipo(conteudo: bytes, nome_arquivo: str, esperado: str) -> tuple[str, str | None]:
+    """Confere se o arquivo É a base escolhida no botão de importação (mesma detecção por colunas).
+    Devolve (tipo_detectado, mensagem_de_erro); mensagem None = arquivo correto, pode importar."""
+    if esperado not in NOMES_TIPO:
+        raise ValueError(f"Tipo de base desconhecido: {esperado}")
+    detectado = detectar_tipo(conteudo, nome_arquivo)
+    if detectado == esperado:
+        return detectado, None
+    if detectado == "base":
+        return detectado, (f"Este arquivo não parece ser {NOMES_TIPO[esperado]}: não encontrei {_COLUNAS_TIPO[esperado]}. "
+                           f"Confira se exportou a base certa e se escolheu o botão {_BOTAO_TIPO[esperado]}.")
+    return detectado, (f"Este arquivo parece ser {NOMES_TIPO[detectado]}, não {NOMES_TIPO[esperado]} "
+                       f"— use o botão {_BOTAO_TIPO[detectado]}.")
+
+
 # ----------------------------------------------------------------------------- tratamento
 def _duplicado_ultimo(s: pd.Series) -> pd.Series:
     """Duplicado de pedido (mantém a última ocorrência). Pedido vazio/NaN nunca é duplicado: são pedidos
