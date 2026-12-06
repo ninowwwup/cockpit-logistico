@@ -1,0 +1,15 @@
+COCKPIT LOGISTICO - SCRIPTS DO SAP (ZSD042 e VL06O)
+
+1. Abra o SAP e faca login.
+2. De dois cliques em Extrair_ZSD042.vbs ou Extrair_VL06O.vbs.
+3. Informe as datas (dd.mm.aaaa). Os valores sugeridos ja vem preenchidos.
+   - ZSD042: data de criacao (sugestao: ultimos 7 dias)
+   - VL06O: data planejada de saida de mercadorias (sugestao: hoje ate +7 dias)
+4. O SAP abre a planilha no Excel; o script salva sozinho em
+   Documentos\Cockpit_SAP\ e mostra o arquivo.
+5. No Cockpit: Importar base > escolha o arquivo > Publicar para o time.
+   As telas atualizam para todos em cerca de 2 minutos.
+
+Se aparecer "habilitar scripting": no SAP, Opcoes > Acessibilidade e scripts >
+Scripting > marque "Habilitar scripting" (ou peca ao TI/Basis).
+A ZSD042 usa a variante salva no seu usuario SAP (a mesma da gravacao).
