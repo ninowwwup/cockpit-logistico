@@ -230,6 +230,17 @@
             <div class="filtros-card" id="lt-filtros"></div>
             <div id="t-leadtime"></div>
           </article>
+          <article class="cartao largo" id="c-heat">
+            <header class="com-ctrl">
+              <div><h2>Entrada × separação por hora</h2><p id="heat-sub">Média por dia da semana e hora</p></div>
+              <div class="seg" id="heat-modo" role="group" aria-label="Medida do mapa de calor">
+                <button type="button" data-modo="entrada" aria-pressed="true" title="Pedidos cadastrados no WMS (Cadastrada em)">Entrada</button>
+                <button type="button" data-modo="separacao" aria-pressed="false" title="Separações concluídas (Separado em)">Separação</button>
+                <button type="button" data-modo="saldo" aria-pressed="false" title="Entrada menos separação: positivo = a fila cresce">Saldo</button>
+              </div>
+            </header>
+            <div id="g-heat"></div>
+          </article>
         </div>
       </section>
     </section>
@@ -272,6 +283,12 @@
       <article class="cartao">
         <header><h2>Faturado aguardando coleta</h2><p>Por transportadora · clique numa barra para ver os pedidos</p></header>
         <div class="grafico" id="g-transp"></div>
+      </article>
+      <article class="cartao" id="c-coleta">
+        <header><h2>Prazo de coleta por transportadora</h2><p id="coleta-sub">Faturado em → Expedido em</p></header>
+        <div class="grafico" id="g-coleta"></div>
+        <div class="cub-nota" id="coleta-nota"></div>
+        <div id="t-coleta"></div>
       </article>
       <article class="cartao">
         <header><h2>Desempenho por transportadora</h2><p>Aguardando coleta agora e expedições dos últimos 7 dias · clique numa linha para ver os pedidos</p></header>
@@ -332,6 +349,23 @@
           <div class="grafico" id="g-tf-origem"></div>
           <div id="t-tf-destino"></div>
         </article>
+        <article class="cartao largo" id="c-tfp">
+          <header class="com-ctrl">
+            <div><h2>Transferências: planejado × realizado</h2><p id="tfp-sub">Remessas da VL06O por dia da Data SM (planejada) e centro</p></div>
+            <div class="ped-ctrl">
+              <div class="seg" id="tfp-escopo" role="group" aria-label="Remessas consideradas">
+                <button type="button" data-esc="todas" aria-pressed="true" title="Todas as remessas de saída da VL06O">Toda a VL06O</button>
+                <button type="button" data-esc="transf" aria-pressed="false" title="Só as remessas que são transferências do WMS (O PROPRIO)">Só transferências do WMS</button>
+              </div>
+              <select id="tfp-centro" aria-label="Centro (VL06O)"></select>
+            </div>
+          </header>
+          <div class="cub-nota" id="tfp-nota"></div>
+          <div class="tfp-grade">
+            <div class="grafico" id="g-tfp"></div>
+            <div id="t-tfp"></div>
+          </div>
+        </article>
         <article class="cartao largo">
           <header class="com-ctrl">
             <div><h2>Lista de transferências</h2><p id="tf-sub"></p></div>
@@ -356,6 +390,11 @@
       <div class="kpis" id="sap-kpis"></div>
       <div class="sap-canais" id="sap-canais"></div>
       <div class="grade">
+        <article class="cartao largo" id="c-integ">
+          <header><h2>Tempo de integração SAP → WMS por canal</h2><p id="integ-sub">Da criação da remessa no SAP ao cadastro do pedido no WMS</p></header>
+          <div class="cub-nota" id="integ-nota"></div>
+          <div id="t-integ"></div>
+        </article>
         <article class="cartao largo">
           <header class="com-ctrl">
             <div><h2>Remessas a acompanhar</h2><p id="sap-sub"></p></div>
