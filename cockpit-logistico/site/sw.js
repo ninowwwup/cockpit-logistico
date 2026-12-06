@@ -1,6 +1,7 @@
 /* Service worker do Cockpit Logístico.
    - Interface (HTML/CSS/JS/ícones): disponível offline, atualizada em segundo plano.
    - Dados (data/*.json): sempre tenta a rede primeiro; sem conexão, usa a última base salva no aparelho.
+   - scripts_sap/ (scripts .vbs e LEIAME.txt): direto da rede, sem cache.
    - Python no navegador (Pyodide) e API do GitHub: nunca passam pelo cache. */
 // VERSAO = hash do código (site, pipeline, regras), carimbado por processar.py: publicar dados NÃO muda a versão,
 // então uma base nova não dispara "Nova versão do painel". Sem carimbo (site aberto direto da pasta) fica "dev".
@@ -74,6 +75,8 @@ self.addEventListener("fetch", (e) => {
   }
   if (url.origin !== self.location.origin) return;        // Pyodide (CDN), GitHub API etc.
   if (url.pathname.includes("/py/") || url.pathname.endsWith("worker.js")) return;
+
+  if (url.pathname.includes("/scripts_sap/")) return;      // scripts .vbs e LEIAME: sempre da rede, nunca do cache
 
   if (url.pathname.includes("/data/")) {
     e.respondWith(redePrimeiro(req, CACHE_DADOS, 8000));

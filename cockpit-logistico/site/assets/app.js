@@ -170,7 +170,7 @@ async function atualizaCubPublicada() {
   // só troca em silêncio se for coerente com a base na tela (mesma principal) ou uma cubagem nova
   if ((c.meta.principal && c.meta.principal.data_extracao === S.dash.meta.data_extracao) || !S.cub || c.meta.data_extracao !== S.cub.meta.data_extracao) { S.cub = c; render(); }
 }
-// SAP (ZSD042 + VL06O): arquivo à parte, atualizado pelo robô ou por importação. Não existir não é erro.
+// SAP (ZSD042 + VL06O): arquivo à parte, atualizado por importação (script SAP + Importar base). Não existir não é erro.
 async function buscaSap() {
   try { const r = await fetch("data/sap.json", { cache: "no-store" }); return r.ok ? await r.json() : null; } catch { return null; }
 }
@@ -222,7 +222,7 @@ function estadoVazio() {
   $("#frescor-titulo").textContent = "Nenhuma base publicada";
   $("#frescor-detalhe").textContent = "Importe a exportação do Senior WMS";
   $("#frescor").dataset.nivel = "critico";
-  $("#kpis").innerHTML = `<div class="cartao largo vazio" style="grid-column:1/-1">Ainda não há base publicada. Use <b>Importar base</b> ou arraste o arquivo exportado do Senior WMS para esta página. Vale também para a cubagem e para a ZSD042 e a VL06O do SAP: se o robô não funcionar, exporte manualmente no SAP e use <b>Importar base</b>.</div>`;
+  $("#kpis").innerHTML = `<div class="cartao largo vazio" style="grid-column:1/-1">Ainda não há base publicada. Use <b>Importar base</b> ou arraste o arquivo exportado do Senior WMS para esta página. Vale também para a cubagem e para a ZSD042 e a VL06O do SAP: exporte no SAP com o script (<b>Scripts SAP</b>) e use <b>Importar base</b>.</div>`;
 }
 
 // ============================================================ flag de atualização
@@ -1451,7 +1451,7 @@ function renderTransf() {
   const periodoVl = vl && vl.data_sm_min ? ` · VL06O cobre a Data SM de ${fmtDiaISO(vl.data_sm_min)} a ${fmtDiaISO(vl.data_sm_max)}` : "";
   const kSm = vl
     ? kpi({ rotulo: "Concluídas × Pendentes", valor: `${fmt(nC)} × ${fmt(nA)}`, det: `saída de mercadorias concluída × aberta (não faturada) · ${fmt(nS)} sem VL06O${periodoVl}` })
-    : kpi({ rotulo: "Concluídas × Pendentes", valor: "–", det: "VL06O ainda não importada: use Extração SAP ou, se o robô não funcionar, exporte no SAP e use Importar base" });
+    : kpi({ rotulo: "Concluídas × Pendentes", valor: "–", det: "VL06O ainda não importada. Exporte no SAP com o script (Baixar scripts SAP) e use Importar base" });
   const kFob = kpi({ rotulo: "Transferências FOB", valor: S.sap ? fmt(nFob) : "–", acao: "fob",
     det: !S.sap ? "sem dados do SAP: importe a ZSD042 ou a VL06O" : "Incoterm da ZSD042, pela Remessa · clique para ver a lista" });
   $("#tf-kpis").innerHTML = [
@@ -1486,7 +1486,7 @@ function renderTransf() {
 // "Por origem" com o destino: centro/depósito da VL06O de cada remessa (origem → destino)
 function renderTfDestino(todas, abertas, exp) {
   const cont = $("#t-tf-destino");
-  if (!S.sap || !S.sap.meta.vl06o) { cont.innerHTML = `<p class="nota">O destino de cada remessa (centro e depósito) vem da VL06O. Importe-a ou use Extração SAP para ver origem → destino.</p>`; return; }
+  if (!S.sap || !S.sap.meta.vl06o) { cont.innerHTML = `<p class="nota">O destino de cada remessa (centro e depósito) vem da VL06O. Importe-a para ver origem → destino. Exporte no SAP com o script (Baixar scripts SAP) e use Importar base.</p>`; return; }
   const m = new Map();
   for (const t of todas) {
     const k = `${t.Centro} / ${t["Depósito"]}→${t.destino || "(sem VL06O)"}`;
@@ -1604,7 +1604,7 @@ function renderSap() {
   const limpa = () => { ["#sap-canais", "#t-sap", "#sap-nota", "#t-sap-mapa"].forEach((s) => ($(s).innerHTML = "")); $("#sap-mapa-cartao").hidden = true; $("#sap-sub").textContent = ""; };
   if (!sd || !S.sap.zsd042) {
     limpa();
-    $("#sap-kpis").innerHTML = `<div class="cartao largo vazio" style="grid-column:1/-1">${S.sap ? "Só a VL06O foi carregada." : "Ainda não há dados do SAP."} Para ver as remessas pendentes de integração e as bloqueadas, extraia a <b>ZSD042</b> pelo botão <b>Extração SAP</b> ou use <b>Importar base</b> com o arquivo da ZSD042 (.csv do robô ou .xlsx original). <b>Se o robô não funcionar, exporte manualmente no SAP (ZSD042 e VL06O) e use Importar base</b>, em qualquer notebook.</div>`;
+    $("#sap-kpis").innerHTML = `<div class="cartao largo vazio" style="grid-column:1/-1">${S.sap ? "Só a VL06O foi carregada." : "Ainda não há dados do SAP."} Para ver as remessas pendentes de integração e as bloqueadas, importe a <b>ZSD042</b> (e a <b>VL06O</b>). <b>Exporte no SAP com o script (Baixar scripts SAP) e use Importar base</b>.</div>`;
     return;
   }
   const canal = S.filtros.canal;
@@ -1894,7 +1894,7 @@ document.querySelector('meta[name="theme-color"]').content = document.documentEl
 let tToast;
 function toast(msg, acao) {
   const t = $("#toast");
-  // textContent: nome de arquivo, exceção do Python e mensagem do robô NUNCA viram HTML
+  // textContent: nome de arquivo, exceção do Python e mensagens NUNCA viram HTML
   t.replaceChildren();
   const sp = document.createElement("span");
   sp.textContent = String(msg ?? "");
@@ -2017,7 +2017,7 @@ function guardarToken(repo, token) {
   try { localStorage.setItem("cockpit-repo", repo); localStorage.setItem("cockpit-token", token); } catch {}
 }
 function removerToken() {
-  try { localStorage.removeItem("cockpit-token"); localStorage.removeItem("cockpit-repo"); localStorage.removeItem("cockpit-sap-pedido"); } catch {}
+  try { localStorage.removeItem("cockpit-token"); localStorage.removeItem("cockpit-repo"); localStorage.removeItem("cockpit-sap-pedido"); localStorage.removeItem("cockpit-sap-intervalos"); } catch {}
 }
 const ghH = (token) => ({ Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" });
 const MSG_SEM_CONFIG = "Abra o link da equipe uma vez neste notebook (peça no grupo do time).";
@@ -2131,8 +2131,8 @@ function avisoPublicacao(nivel, texto, acao) {
   f.hidden = false;
 }
 $("#faixa-publicado-fechar").onclick = () => { $("#faixa-publicado").hidden = true; };
-// confere a cada 15 s (até ~10 min) se o data/*.json publicado já traz o que foi enviado (leitura do site, sem token)
-const PUB_INTERVALO_MS = 15000, PUB_MAX_TENTATIVAS = 40;
+// confere a cada 30 s (até 5 min) se o data/*.json publicado já traz o que foi enviado (leitura do site, sem token)
+const PUB_INTERVALO_MS = 30000, PUB_MAX_TENTATIVAS = 10;
 let tPub = null;
 function aguardaPublicacao(repo, extMain, extCub, sapNomes = []) {
   clearInterval(tPub);
@@ -2164,178 +2164,17 @@ setInterval(async () => {
 }, 180000);
 setInterval(atualizaFrescor, 30000);
 
-// ============================================================ EXTRAÇÃO SAP (painel -> robô)
-// O painel grava data/solicitacoes/extracao_sap.json (GitHub Contents API, mesmo token do "Publicar para o time").
-// O robô, no computador com o SAP, lê o pedido, extrai a ZSD042 e/ou a VL06O e responde em extracao_sap_status.json.
-// Essa pasta NÃO dispara a publicação (ver paths do workflow); só os SAP_*.csv enviados a data/entrada disparam.
-const SAP_DIR = "cockpit-logistico/data/solicitacoes";
-const SAPX = {
-  cfg: { zsd042_dias_antes: 7, zsd042_dias_depois: 0, vl06o_dias_antes: 0, vl06o_dias_depois: 7, robo_visto_aviso_horas: 2, consulta_segundos: 20, consulta_max_minutos: 30 },
-  cfgLida: false, timer: null, pedido: null, status: null, token: "", statusLido: false,
-};
-const lsGet = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
-const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
-const lsDel = (k) => { try { localStorage.removeItem(k); } catch {} };
-async function carregaCfgSap() {
-  if (SAPX.cfgLida) return;
-  SAPX.cfgLida = true;
-  try {
-    const r = await fetch("py/regras.json", { cache: "no-store" });
-    if (r.ok) { const j = await r.json(); Object.assign(SAPX.cfg, (j.sap && j.sap.extracao) || {}); }
-  } catch {}
-}
-const hojeMs = () => { const p = partesBR(new Date()); return Date.UTC(p.a, p.m, p.d); };
-const ymdMais = (ms, dias) => { const d = new Date(ms + dias * 86400e3); return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`; };
-const diasEntre = (a, b) => Math.round((Date.parse(b + "T00:00:00Z") - Date.parse(a + "T00:00:00Z")) / 86400e3);
-const fmtUtc = (isoZ) => { const p = partesBR(new Date(isoZ)); return `${pad(p.d)}/${pad(p.m + 1)} ${pad(p.h)}:${pad(p.mi)}`; };
-const ghHeaders = (token) => ({ Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" });
-
-function sapxPreenche() {
-  const c = SAPX.cfg, hoje = hojeMs();
-  let salvo = {};
-  try { salvo = JSON.parse(lsGet("cockpit-sap-intervalos") || "{}"); } catch {}   // últimos intervalos escolhidos, em dias relativos a hoje
-  const z = salvo.zsd042 || { on: true, antes: c.zsd042_dias_antes, depois: c.zsd042_dias_depois };
-  const v = salvo.vl06o || { on: true, antes: c.vl06o_dias_antes, depois: c.vl06o_dias_depois };
-  $("#sapx-zsd-on").checked = z.on !== false; $("#sapx-zsd-de").value = ymdMais(hoje, -z.antes); $("#sapx-zsd-ate").value = ymdMais(hoje, z.depois);
-  $("#sapx-vl-on").checked = v.on !== false; $("#sapx-vl-de").value = ymdMais(hoje, -v.antes); $("#sapx-vl-ate").value = ymdMais(hoje, v.depois);
-}
-function sapxLeitura() {
-  const hoje = ymdMais(hojeMs(), 0);
-  const l = (on, de, ate) => ({ on: $(on).checked, de: $(de).value, ate: $(ate).value });
-  const z = l("#sapx-zsd-on", "#sapx-zsd-de", "#sapx-zsd-ate"), v = l("#sapx-vl-on", "#sapx-vl-de", "#sapx-vl-ate");
-  const lembra = (x) => ({ on: x.on, antes: x.de ? diasEntre(x.de, hoje) : 0, depois: x.ate ? diasEntre(hoje, x.ate) : 0 });
-  lsSet("cockpit-sap-intervalos", JSON.stringify({ zsd042: lembra(z), vl06o: lembra(v) }));
-  return { zsd042: z, vl06o: v };
-}
-
-async function buscaStatusSap(repo, token) {
-  const caminho = `${SAP_DIR}/extracao_sap_status.json`;
-  try {
-    const r = token
-      ? await fetch(`https://api.github.com/repos/${repo}/contents/${caminho}`, { headers: { ...ghHeaders(token), Accept: "application/vnd.github.raw+json" }, cache: "no-store" })
-      : await fetch(`https://raw.githubusercontent.com/${repo}/main/${caminho}?t=${Date.now()}`, { cache: "no-store" });
-    return r.ok ? await r.json() : null;
-  } catch { return null; }
-}
-async function gravaPedidoSap(repo, token, transacoes) {
-  const iso = new Date().toISOString().replace(/\.\d+Z$/, "Z");
-  let login = repo.split("/")[0];
-  try { const u = await fetch("https://api.github.com/user", { headers: ghHeaders(token) }); if (u.ok) login = (await u.json()).login || login; } catch {}
-  const corpo = { id: `${iso}-${Math.random().toString(36).slice(2, 6)}`, solicitado_em: iso, solicitado_por: login, transacoes };
-  const api = `https://api.github.com/repos/${repo}/contents/${SAP_DIR}/extracao_sap.json`;
-  let sha;
-  const ex = await fetch(api, { headers: ghHeaders(token) });
-  if (ex.ok) sha = (await ex.json()).sha;
-  const r = await fetch(api, { method: "PUT", headers: ghHeaders(token), body: JSON.stringify({
-    message: `Solicitação de extração SAP: ${Object.keys(transacoes).join(" e ")}`, content: b64DeBuffer(new TextEncoder().encode(JSON.stringify(corpo, null, 2) + "\n")), sha }) });
-  if (!r.ok) throw new Error(r.status === 401 ? "Token inválido ou expirado." : r.status === 403 || r.status === 404 ? "O token não tem acesso de escrita a este repositório." : `GitHub respondeu ${r.status}.`);
-  return corpo;
-}
-
-const SAPX_ESTADO = { recebido: "Recebido pelo robô", extraindo: "Extraindo", enviando: "Enviando", concluido: "Concluído", erro: "Erro" };
-function sapxRender() {
-  const el = $("#sapx-estado"), c = SAPX.cfg, p = SAPX.pedido, st = SAPX.status;
-  const h = [];
-  if (st && st.robo_visto_em) {
-    const min = (Date.now() - Date.parse(st.robo_visto_em)) / 60000, velho = min > c.robo_visto_aviso_horas * 60;
-    h.push(`<div class="robo ${velho ? "aviso-robo" : ""}">Robô visto ${fmtIdade(Math.max(min, 0))}${velho ? `. Faz mais de ${c.robo_visto_aviso_horas} h sem sinal: confira se o computador do robô está ligado e o SAP aberto.` : ""}</div>`);
-  } else if (SAPX.statusLido && !st) h.push(`<div class="robo aviso-robo">Ainda não há sinal do robô (arquivo de status não encontrado). O pedido fica registrado e será atendido quando o robô iniciar.</div>`);
-  if (p) {
-    const meu = st && st.id === p.id ? st : null, e = meu ? meu.estado : "solicitado";
-    const idx = { solicitado: 0, recebido: 0, extraindo: 1, enviando: 1, concluido: 2, erro: 1 }[e] ?? 0;
-    const rot = ["Solicitado", "Extraindo", e === "erro" ? "Erro" : "Concluído"];
-    const chips = rot.map((r, i) => `<span class="passo ${e === "erro" && i === 1 ? "erro" : e === "concluido" || i < idx ? "feito" : i === idx ? "ativo" : ""}">${i === 1 && e === "erro" ? "Erro" : r}</span>`);
-    if (e === "erro") chips[2] = `<span class="passo">Concluído</span>`;
-    h.push(`<div>Pedido de ${fmtUtc(p.solicitado_em)}: ${Object.entries(p.transacoes).filter(([, v]) => v).map(([k, v]) => `${k} (${fmtDiaLongo(v.de)} a ${fmtDiaLongo(v.ate)})`).join(" · ")}</div>`);
-    h.push(`<div class="passos">${chips.join("")}</div>`);
-    if (meu) {
-      h.push(`<div>${esc(SAPX_ESTADO[e] || e)}${meu.mensagem ? `: ${esc(meu.mensagem)}` : ""}</div>`);
-      const tx = Object.entries(meu.transacoes || {}).map(([k, v]) => `${esc(k)}: ${esc(SAPX_ESTADO[v.estado] || v.estado || "–")}${v.linhas != null ? ` · ${fmt(v.linhas)} linhas` : ""}${v.arquivo ? ` · ${esc(v.arquivo)}` : ""}`);
-      if (tx.length) h.push(`<div class="nota">${tx.join("<br>")}</div>`);
-    } else if (!p.expirou) h.push(`<div class="nota">Aguardando o robô pegar o pedido (consulta a cada ${c.consulta_segundos} s, por até ${c.consulta_max_minutos} min).</div>`);
-    if (p.expirou) h.push(`<div class="robo aviso-robo">O robô não respondeu em ${c.consulta_max_minutos} min. O pedido continua registrado; confira o computador do robô.</div>`);
-    if (e === "concluido") h.push(`<div class="nota">Extração concluída. O painel publica as bases em 1–2 min e a aba SAP atualiza sozinha.</div>`);
-  }
-  el.innerHTML = h.join("");
-}
-async function sapxConsulta() {
-  const p = SAPX.pedido;
-  if (!p) { clearInterval(SAPX.timer); SAPX.timer = null; return; }
-  const st = await buscaStatusSap(p.repo, SAPX.token);
-  SAPX.statusLido = true;
-  if (st) SAPX.status = st;
-  const meu = st && st.id === p.id ? st : null;
-  const final = !!meu && ["concluido", "erro"].includes(meu.estado);
-  p.expirou = !final && (Date.now() - Date.parse(p.solicitado_em)) / 60000 > SAPX.cfg.consulta_max_minutos;
-  sapxRender();
-  if (!final && !p.expirou) return;
-  clearInterval(SAPX.timer); SAPX.timer = null;
-  lsDel("cockpit-sap-pedido");
-  if (final && meu.estado === "concluido") {
-    toast("Extração SAP concluída. O painel atualiza em 1–2 min.");
-    setTimeout(atualizaSapPublicada, 90000); setTimeout(atualizaSapPublicada, 180000);
-  } else if (final) toast(`Extração SAP com erro${meu.mensagem ? `: ${meu.mensagem}` : "."}`);
-  else toast("O robô do SAP não respondeu ao pedido em 30 min.");
-}
-function sapxIniciaConsulta() {
-  clearInterval(SAPX.timer);
-  SAPX.timer = setInterval(sapxConsulta, Math.max(5, SAPX.cfg.consulta_segundos) * 1000);
-  sapxConsulta();
-}
-$("#btn-sap").onclick = async () => {
-  await carregaCfgSap();
-  sapxPreenche();
-  $("#sapx-repo").value = repoPadrao();
-  $("#sapx-token").value = obterToken().token || SAPX.token || "";
-  $("#sapx-lembrar").checked = !!obterToken().token;
-  $("#sapx-erro").hidden = true;
-  $("#dlg-sap").showModal();
-  sapxRender();
-  const repo = $("#sapx-repo").value.trim(), token = $("#sapx-token").value.trim();
-  if (repo) {                       // mostra o "robô visto há..." logo ao abrir
-    SAPX.token = token || SAPX.token;
-    SAPX.status = (await buscaStatusSap(repo, token)) || SAPX.status; SAPX.statusLido = true;
-    sapxRender();
-  }
-  if (SAPX.pedido && !SAPX.timer) sapxIniciaConsulta();
-};
-$("#form-sap").addEventListener("submit", async (e) => {
-  if (e.submitter?.value !== "ok") return;
+// ============================================================ Scripts SAP (download manual das extrações)
+// Os .vbs ficam em scripts_sap/ ao lado do index.html; o LEIAME.txt é lido na hora (sempre da rede) e mostrado como texto puro.
+$("#btn-scripts-sap").addEventListener("click", async (e) => {
   e.preventDefault();
-  const repo = $("#sapx-repo").value.trim(), token = $("#sapx-token").value.trim();
-  const btn = $("#sapx-ok"), erro = $("#sapx-erro");
-  erro.hidden = true;
-  const lido = sapxLeitura(), transacoes = {};
-  for (const [k, v] of Object.entries(lido)) if (v.on) {
-    if (!v.de || !v.ate) { erro.textContent = `Informe as datas De e Até da ${k.toUpperCase()}.`; erro.hidden = false; return; }
-    if (v.de > v.ate) { erro.textContent = `Na ${k.toUpperCase()}, a data De não pode ser depois da data Até.`; erro.hidden = false; return; }
-    transacoes[k.toUpperCase()] = { de: v.de, ate: v.ate };
-  }
-  if (!Object.keys(transacoes).length) { erro.textContent = "Marque ao menos uma transação (ZSD042 ou VL06O)."; erro.hidden = false; return; }
-  btn.disabled = true; btn.textContent = "Enviando…";
+  const pre = $("#scripts-sap-leiame");
+  $("#dlg-scripts-sap").showModal();
   try {
-    // "lembrar" desmarcado = só não grava este token; o token da equipe (link) já guardado NÃO é apagado aqui
-    // (para removê-lo existe "Remover a configuração deste notebook")
-    if ($("#sapx-lembrar").checked) guardarToken(repo, token);
-    SAPX.token = token;
-    const corpo = await gravaPedidoSap(repo, token, transacoes);
-    SAPX.pedido = { id: corpo.id, solicitado_em: corpo.solicitado_em, transacoes, repo, expirou: false };
-    lsSet("cockpit-sap-pedido", JSON.stringify(SAPX.pedido));
-    sapxRender();
-    sapxIniciaConsulta();
-    toast("Extração SAP solicitada. Acompanhe o andamento em Extração SAP.");
-  } catch (err) { erro.textContent = err.message; erro.hidden = false; }
-  finally { btn.disabled = false; btn.textContent = "Solicitar extração"; }
+    const r = await fetch("scripts_sap/LEIAME.txt", { cache: "no-store" });
+    pre.textContent = r.ok ? await r.text() : "Instruções indisponíveis no momento.";
+  } catch { pre.textContent = "Instruções indisponíveis no momento."; }
 });
-// pedido em andamento antes de recarregar a página: retoma o acompanhamento (precisa do token salvo)
-(function retomaSap() {
-  try {
-    const s = JSON.parse(lsGet("cockpit-sap-pedido") || "null");
-    if (!s || (Date.now() - Date.parse(s.solicitado_em)) / 60000 > 30 || !obterToken().token) return;
-    SAPX.pedido = s; SAPX.token = obterToken().token;
-    carregaCfgSap().then(sapxIniciaConsulta);
-  } catch {}
-})();
 
 // ============================================================ PWA: modo consulta, instalação, atualização
 // No celular e no app instalado o painel é só de consulta: sem importar/publicar.
