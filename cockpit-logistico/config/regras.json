@@ -1,13 +1,20 @@
 {
   "_comentario": "Parâmetros de tratamento da base Senior WMS. Edite aqui para mudar regras sem mexer no código.",
-  "versao_regras": "2026-12-06.2",
+  "versao_regras": "2026-12-08",
 
   "transportadoras_excluidas": ["O PROPRIO"],
   "destinatarios_internos": ["SPRINGER CARRIER LTDA"],
 
+  "_centros_por_canal": "Canal do pedido do WMS: (a) pelo CENTRO da 'Classificação Tipo Pedido' (B124_B137 → centro B124 → E-COMMERCE); (b) só se o centro não estiver aqui, pelo DEPÓSITO em 'canais'; (c) senão o pedido sai do escopo (contado em removido_outros_depositos por Centro_Depósito). O depósito B137 (rejeitados/avaria) atende qualquer canal, por isso não define canal sozinho. Conferido com o Canal distribuição da ZSD042 (24/40/19): o centro bateu em 1004 de 1005 remessas.",
+  "centros_por_canal": {
+    "E-COMMERCE": ["B123", "B124"],
+    "LOJAS": ["B158", "B159"],
+    "GARANTIA": ["B179", "B180"]
+  },
+  "_canais": "Depósito → canal: usado só quando o centro não está em centros_por_canal. B137 não entra (depósito compartilhado entre os canais).",
   "canais": {
     "E-COMMERCE": ["B110", "B149"],
-    "LOJAS": ["B114", "B130", "B137"],
+    "LOJAS": ["B114", "B130"],
     "GARANTIA": ["B412", "B413", "B416"]
   },
   "ordem_canais": ["E-COMMERCE", "LOJAS", "GARANTIA"],

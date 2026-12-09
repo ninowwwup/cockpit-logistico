@@ -362,12 +362,35 @@ def _mapas(regras: dict):
     return dep_canal, st_map
 
 
+def mapas_canal(regras: dict) -> tuple[dict, dict]:
+    """(centro -> canal, depósito -> canal). O centro manda; o mapa de depósitos ('canais') só vale para centro
+    que não está em 'centros_por_canal'."""
+    cen = {c.upper(): canal for canal, cs in (regras.get("centros_por_canal") or {}).items()
+           if not canal.startswith("_") and isinstance(cs, list) for c in cs}
+    dep = {d.upper(): canal for canal, ds in (regras.get("canais") or {}).items()
+           if not canal.startswith("_") and isinstance(ds, list) for d in ds}
+    return cen, dep
+
+
+def definir_canal(centro: pd.Series, deposito: pd.Series, regras: dict) -> tuple[pd.Series, pd.Series, pd.Series]:
+    """Canal do pedido do WMS: (a) pelo centro ('centros_por_canal'); (b) só se o centro não estiver mapeado, pelo
+    depósito ('canais'); (c) senão fica sem canal (fora do escopo). Devolve (canal, origem 'centro'/'deposito'/None,
+    canal que o depósito sozinho indicaria). Depósito compartilhado (ex. B137) não está no mapa de depósitos."""
+    cen, dep = mapas_canal(regras)
+    c_cen = centro.astype("string").str.upper().map(cen)
+    c_dep = deposito.astype("string").str.upper().map(dep)
+    canal = c_cen.where(c_cen.notna(), c_dep)
+    origem = pd.Series(np.where(c_cen.notna(), "centro", np.where(c_dep.notna(), "deposito", None)),
+                       index=centro.index, dtype=object)
+    return canal.astype(object).where(canal.notna(), None), origem, c_dep.astype(object).where(c_dep.notna(), None)
+
+
 def tratar(df_bruto: pd.DataFrame, regras: dict, nome_arquivo: str = ""):
     """Aplica as regras e devolve (base_tratada, relatorio_qualidade, data_extracao, transferencias).
 
     Transferências = pedidos das transportadoras excluídas (ex. O PROPRIO), de qualquer depósito,
     com o Destinatário (loja/CD de destino)."""
-    dep_canal, st_map = _mapas(regras)
+    _, st_map = _mapas(regras)
     df = df_bruto.copy()
     q = {"linhas_lidas": int(len(df))}
 
@@ -384,7 +407,7 @@ def tratar(df_bruto: pd.DataFrame, regras: dict, nome_arquivo: str = ""):
     df["Centro"] = partes[0].str.upper()
     df["Depósito"] = partes[1].str.upper()
     df["Tipo Pedido"] = partes[2].str.strip()
-    df["Canal"] = df["Depósito"].map(dep_canal)
+    df["Canal"], df["_canal_origem"], df["_canal_dep"] = definir_canal(df["Centro"], df["Depósito"], regras)
     df, _ = aplicar_data_referencia(df, regras)
 
     df["Transportadora"] = df["Transportadora"].map(_limpar_nome).replace("", pd.NA)
@@ -399,7 +422,7 @@ def tratar(df_bruto: pd.DataFrame, regras: dict, nome_arquivo: str = ""):
 
     q["removido_transportadora_excluida"] = int(m_proprio.sum())
     q["removido_sem_classificacao"] = int((m_sem_class & ~m_proprio).sum())
-    outros = df.loc[m_outro_dep & ~m_proprio, "Classificação Tipo Pedido"].value_counts()
+    outros = (df["Centro"].astype(str) + "_" + df["Depósito"].astype(str))[m_outro_dep & ~m_proprio].value_counts()
     q["removido_outros_depositos"] = {str(k): int(v) for k, v in outros.items()}
 
     # pedidos fora do escopo do Cockpit (outro depósito / sem classificação): o cruzamento com o SAP precisa
@@ -415,6 +438,15 @@ def tratar(df_bruto: pd.DataFrame, regras: dict, nome_arquivo: str = ""):
     dup = _duplicado_ultimo(df["Pedido de Venda"])
     q["pedidos_duplicados_removidos"] = int(dup.sum())
     df = df[~dup]
+
+    # Origem do canal e onde o depósito sozinho indicaria outro canal (conferência da regra do centro)
+    q["canal_origem"] = {k: int((df["_canal_origem"] == k).sum()) for k in ("centro", "deposito")}
+    par = df["Centro"].astype(str) + "_" + df["Depósito"].astype(str)
+    por_centro = df["_canal_origem"] == "centro"
+    div = por_centro & df["_canal_dep"].notna() & (df["_canal_dep"] != df["Canal"])
+    q["canal_por_deposito_divergente"] = {str(k): int(v) for k, v in par[div].value_counts().items()}
+    sem_dep = por_centro & df["_canal_dep"].isna()
+    q["canal_deposito_sem_canal_proprio"] = {str(k): int(v) for k, v in par[sem_dep].value_counts().items()}
 
     nao_mapeado = df.loc[df["Status Cockpit"].isna(), "Status WMS"].value_counts()
     q["status_nao_mapeados"] = {str(k): int(v) for k, v in nao_mapeado.items()}
@@ -1009,11 +1041,15 @@ def construir_dashboard(base: pd.DataFrame, qualidade: dict, data_ext: datetime,
             },
         },
         "qualidade": qualidade,
-        "regras": {k: regras[k] for k in ("canais", "ordem_canais", "status_cockpit",
+        "regras": {k: regras[k] for k in ("centros_por_canal", "canais", "ordem_canais", "status_cockpit",
                                          "status_no_acompanhamento", "transportadoras_excluidas",
                                          "faixas_aging_horas", "flag_atualizacao_horas",
                                          "dias_leadtime", "prazos_faturamento_horas", "prazo_risco_pct",
-                                         "dias_sla", "data_referencia_por_canal", "data_referencia_padrao") if k in regras},
+                                         "dias_sla", "data_referencia_por_canal", "data_referencia_padrao",
+                                         "sanidade_base", "sla_dias_cobertura") if k in regras}
+                  | {"colunas_publicadas_base": (regras.get("colunas_publicaveis") or {}).get("base"),
+                     "marcador_cliente": (regras.get("privacidade") or {}).get("marcador_cliente"),
+                     "destinatarios_internos": regras.get("destinatarios_internos")},
         "kpis": kpis,
         "acompanhamento": _registros(acomp),
         "status": _registros(status),
@@ -1545,6 +1581,38 @@ def _integracao_sap(z: pd.DataFrame, idx: pd.DataFrame, alvo: float) -> dict:
             "janela": {"inicio": _iso(z["_t"].min()), "fim": _iso(z["_t"].max())}, "grupos": grupos}
 
 
+def _divergencia_canal(z: pd.DataFrame, idx: pd.DataFrame, max_exemplos: int = 200) -> dict:
+    """Remessas da ZSD042 que estão no WMS (pedidos, não transferências): canal do WMS (regra do centro) × canal do
+    SAP (Canal distribuição). O canal do SAP continua valendo nas visões do SAP; isto só confere a regra do WMS.
+    Exemplos só com Remessa, centro/depósito e canais (nada de cliente)."""
+    cw = z["Remessa"].map(idx["Canal"]) if len(idx) else pd.Series(None, index=z.index, dtype=object)
+    ok = cw.notna() & z["Canal"].notna()
+    d = z.assign(**{"Canal WMS": cw, "Canal SAP": z["Canal"]})[ok]
+    dv = d[d["Canal WMS"] != d["Canal SAP"]].sort_values("Remessa")
+    pares = (dv["Canal WMS"].astype(str) + " → " + dv["Canal SAP"].astype(str)).value_counts()
+    ex = dv.reindex(columns=["Remessa", "Centro WMS", "Depósito WMS", "Canal WMS", "Canal SAP"]).head(max_exemplos)
+    return {"remessas_comparadas": int(len(d)), "total": int(len(dv)),
+            "por_par": {str(k): int(v) for k, v in pares.items()}, "exemplos": _registros(ex)}
+
+
+def _conferir_vl06o(vl: dict | None, idx: pd.DataFrame, cruza: bool) -> dict:
+    """VL06O × WMS pela Remessa = Pedido de Venda (pedidos e transferências): quantas cruzam e se o centro bate.
+    O centro do SAP pode ser outro (ex. SAP B125, WMS B124): os pares só informam."""
+    if not vl:
+        return {"cruzado": False, "motivo": "sem VL06O"}
+    v = vl["df"].drop_duplicates("Remessa", keep="last")
+    if not cruza or not len(idx):
+        return {"cruzado": False, "motivo": "sem base WMS", "remessas_vl06o": int(len(v))}
+    no = v["Remessa"].isin(idx.index)
+    x = v[no]
+    cw = x["Remessa"].map(idx["Centro"])
+    igual = cw.astype(str) == x["Centro SAP"].astype(str)
+    pares = (cw.fillna("(vazio)").astype(str) + " → " + x["Centro SAP"].fillna("(vazio)").astype(str))[~igual].value_counts()
+    return {"cruzado": True, "remessas_vl06o": int(len(v)), "cruzadas": int(no.sum()), "sem_wms": int((~no).sum()),
+            "centro_igual": int(igual.sum()), "centro_diferente": int((~igual).sum()),
+            "pares_centro_diferente": {str(k): int(val) for k, val in pares.head(30).items()}}
+
+
 def _plano_vl06o(vl: dict, chaves_transf: set) -> dict:
     """VL06O por dia da Data SM × centro × status da SM (C concluído, A aberto) × se a remessa é uma transferência
     do WMS (O PROPRIO). 'hoje' = dia da extração da VL06O: atrasada = Data SM antes de hoje e status A."""
@@ -1599,7 +1667,7 @@ def montar_sap(zsd: dict | None, vl: dict | None, wms: dict | None, regras: dict
         if cruza and wms.get("inicio") else None
 
     # ---- WMS: chave -> centro / depósito / etapa
-    idx = pd.DataFrame(columns=["Centro", "Depósito", "Status Cockpit", "Cadastrada em"])
+    idx = pd.DataFrame(columns=["Centro", "Depósito", "Canal", "Status Cockpit", "Cadastrada em"])
     if cruza:
         partes = []
         for k in ("pedidos", "transferencias"):
@@ -1607,7 +1675,9 @@ def montar_sap(zsd: dict | None, vl: dict | None, wms: dict | None, regras: dict
             if x is not None and len(x):
                 x = x.copy()
                 x["_k"] = _chave_doc(x["Pedido de Venda"])
-                x = x.dropna(subset=["_k"]).reindex(columns=["_k", "Centro", "Depósito", "Status Cockpit", "Cadastrada em"])
+                if k == "transferencias":   # transferência (O PROPRIO) não tem canal de venda: fora da conferência
+                    x["Canal"] = None
+                x = x.dropna(subset=["_k"]).reindex(columns=["_k", "Centro", "Depósito", "Canal", "Status Cockpit", "Cadastrada em"])
                 x["Cadastrada em"] = pd.to_datetime(x["Cadastrada em"], errors="coerce")
                 partes.append(x)
         if partes:
@@ -1649,6 +1719,7 @@ def montar_sap(zsd: dict | None, vl: dict | None, wms: dict | None, regras: dict
         if cruza and len(integ):
             mapa = (integ.groupby(["Centro SAP", "Depósito SAP", "Centro WMS", "Depósito WMS"], dropna=False)
                     .size().rename("remessas").reset_index().sort_values("remessas", ascending=False))
+        div_canal = _divergencia_canal(z, idx) if cruza else None
         zsd_out = {
             "resumo": _registros(resumo), "remessas": _registros(lista[cols_l]),
             "mapa_centros": _registros(mapa) if mapa is not None else None,
@@ -1695,6 +1766,9 @@ def montar_sap(zsd: dict | None, vl: dict | None, wms: dict | None, regras: dict
     integ = (zsd_out or {}).get("integracao")
     if integ:
         qual["integracao"] = {"inconsistentes": integ["inconsistentes"]}
+    if z_ok and cruza:
+        qual["divergencia_canal"] = div_canal
+    qual["vl06o_wms"] = _conferir_vl06o(vl, idx, cruza)
 
     bases = {}  # as bases tratadas seguem no sap.json para refazer o cruzamento no navegador (VL06O: só o necessário)
     for nome, b in (("zsd042", zsd), ("vl06o", vl)):
@@ -1718,6 +1792,8 @@ def montar_sap(zsd: dict | None, vl: dict | None, wms: dict | None, regras: dict
             "principal": {"data_extracao": wms.get("data_extracao"), "arquivo": wms.get("arquivo"),
                           "inicio": wms.get("inicio")} if wms else None,
             "config": {"status": st, "status_sm": smr, "incoterm_fob": cfg["incoterm_fob"],
+                       "canais_distribuicao": cfg["canais_distribuicao"],
+                       "margem_cobertura_horas": cfg["margem_cobertura_horas"],
                        "idade_pendente_atencao_horas": cfg["idade_pendente_atencao_horas"],
                        "idade_pendente_critica_horas": cfg["idade_pendente_critica_horas"],
                        "integracao_alvo_horas": cfg["integracao_alvo_horas"]},

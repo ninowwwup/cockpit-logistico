@@ -396,7 +396,7 @@ def test_vl06o_xlsx_original_chega_ate_a_saida_de_mercadorias(regras):
 def test_remessa_de_pedido_removido_pela_regra_de_deposito_nao_e_pendente(regras):
     """Pedido que o WMS recebeu mas o Cockpit não acompanha (outro depósito) não é 'Pendente de integração'."""
     ls = [linha("8000000001", cad="01/12/2026 08:00:00"),
-          linha("8000000005", classif="B124_B999 - OUTRO DEPOSITO", cad="01/12/2026 08:00:00")]
+          linha("8000000005", classif="B777_B999 - OUTRO DEPOSITO", cad="01/12/2026 08:00:00")]
     base, dash = cockpit.processar(csv_bytes(ls), "Exportacao_1796434817321.csv", regras)
     assert list(base["Pedido de Venda"]) == ["8000000001"]
     assert dash["qualidade"]["pedidos_fora_do_escopo"] == ["8000000001"[:-1] + "5"]
