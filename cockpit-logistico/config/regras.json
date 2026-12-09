@@ -1,6 +1,6 @@
 {
   "_comentario": "Parâmetros de tratamento da base Senior WMS. Edite aqui para mudar regras sem mexer no código.",
-  "versao_regras": "2026-12-08",
+  "versao_regras": "2026-12-08.2",
 
   "transportadoras_excluidas": ["O PROPRIO"],
   "destinatarios_internos": ["SPRINGER CARRIER LTDA"],
@@ -11,6 +11,8 @@
     "LOJAS": ["B158", "B159"],
     "GARANTIA": ["B179", "B180"]
   },
+  "_depositos_canal_fixo": "Exceção que vale ANTES do centro: o depósito define o canal em qualquer centro. B416 (Blue Service) fica em centros de Lojas (B158/B159) mas atende Garantia.",
+  "depositos_canal_fixo": {"B416": "GARANTIA"},
   "_canais": "Depósito → canal: usado só quando o centro não está em centros_por_canal. B137 não entra (depósito compartilhado entre os canais).",
   "canais": {
     "E-COMMERCE": ["B110", "B149"],
