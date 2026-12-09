@@ -295,7 +295,7 @@
         <div id="t-transp"></div>
       </article>
       <article class="cartao">
-        <header><h2>Onde cada transportadora atua</h2><p id="tmix-sub">Pedidos da base por canal e centro. O canal vem do depósito; um mesmo centro atende mais de um canal.</p></header>
+        <header><h2>Onde cada transportadora atua</h2><p id="tmix-sub">Pedidos da base por canal e centro. O canal vem do centro (o depósito só quando o centro não está na regra).</p></header>
         <div id="t-tmix"></div>
       </article>
       </div>
@@ -419,6 +419,7 @@
       <div class="grade">
         <article class="cartao"><header><h2>Tratamento desta base</h2><p id="q-sub"></p></header><div id="q-funil"></div></article>
         <article class="cartao"><header><h2>Regras aplicadas</h2><p>Editáveis em <code>config/regras.json</code></p></header><div id="q-regras"></div></article>
+        <article class="cartao largo" id="q-trat-cartao"><header><h2>Regras de tratamento e cruzamento das bases</h2><p id="q-trat-sub">Como cada base é tratada e cruzada, com as contagens da base atual</p></header><div id="q-trat"></div></article>
         <article class="cartao largo"><header><h2>Evolução entre importações</h2><p>Backlog no momento de cada base enviada</p></header><div class="grafico" id="g-hist"></div></article>
         <article class="cartao largo"><header><h2>Histórico de importações</h2><p>Cada base fica guardada crua e tratada no repositório</p></header><div id="t-hist"></div></article>
       </div>
