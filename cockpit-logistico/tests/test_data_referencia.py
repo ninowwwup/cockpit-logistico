@@ -3,7 +3,7 @@ import pandas as pd
 
 from conftest import cockpit, csv_bytes, linha
 
-ECOM, LOJA, GAR = "B124_B110 - MIDEA", "B124_B114 - MIDEA", "B124_B412 - MIDEA"
+ECOM, LOJA, GAR = "B124_B110 - MIDEA", "B158_B114 - MIDEA", "B180_B412 - MIDEA"
 EXT = "Exportacao_1796434817321.csv"   # 2026-12-04 21:20 (Brasília)
 
 
