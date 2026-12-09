@@ -1291,7 +1291,7 @@ function renderTmix() {
   const totT = Object.fromEntries(transps.map((t) => [t, soma(rows.filter((r) => (r.Transportadora || "(sem transportadora)") === t), "pedidos")]));
   transps.sort((a, b) => totT[b] - totT[a]);
   const totK = Object.fromEntries(colunas.map((k) => [k, soma(rows.filter((r) => chave(r) === k), "pedidos")]));
-  $("#tmix-sub").textContent = `Pedidos desta base por canal e centro (o número menor é quantos ainda estão em aberto). O canal vem do depósito; o mesmo centro pode atender mais de um canal. Fatias abaixo de 1% da coluna ficam destacadas para conferência.`;
+  $("#tmix-sub").textContent = `Pedidos desta base por canal e centro (o número menor é quantos ainda estão em aberto). O canal vem do centro (o depósito só quando o centro não está na regra). Fatias abaixo de 1% da coluna ficam destacadas para conferência.`;
   $("#t-tmix").innerHTML = `<div class="tabela-wrap"><table class="t tmix"><thead><tr><th>Transportadora</th>${colunas.map((k) => { const [c, x] = k.split("|");
     return `<th class="num"><small>${esc(NOME_CANAL[c] || c)}</small>${esc(x)}</th>`; }).join("")}<th class="num">Total</th></tr></thead><tbody>
     ${transps.map((t) => `<tr><td>${esc(t)}</td>${colunas.map((k) => { const v = val(t, k, "pedidos"), ab = val(t, k, "abertos");
@@ -2076,7 +2076,7 @@ function renderQualidade() {
     ["Linhas lidas da exportação", q.linhas_lidas, false],
     [`Transportadora ${r.transportadoras_excluidas.join(", ")} (transferências e retiradas, ver aba Transferências)`, -q.removido_transportadora_excluida, true],
     ["Sem classificação de pedido (sem centro/depósito)", -q.removido_sem_classificacao, true],
-    ...outros.map(([k, v]) => [`Depósito fora da regra: ${k}`, -v, true]),
+    ...outros.map(([k, v]) => [`Centro/depósito fora da regra: ${k}`, -v, true]),
     ...(q.pedidos_duplicados_removidos ? [["Pedidos duplicados", -q.pedidos_duplicados_removidos, true]] : []),
     ["Linhas na base tratada", q.linhas_tratadas, false],
   ];
@@ -2099,8 +2099,8 @@ function renderQualidade() {
   $("#q-funil").innerHTML = `<div class="funil-q">${linhasF.map(([t, v, menos]) => `<div class="l"><span class="${menos ? "menos" : ""}">${esc(t)}</span><span class="num">${v < 0 ? "−" + fmt(-v) : fmt(v)}</span></div>`).join("")}</div>
     ${avisos.map((a) => `<div class="aviso">${ICONE_AVISO}<span>${a}</span></div>`).join("")}`;
   $("#q-regras").innerHTML = `<div class="regras"><dl>
-    ${Object.entries(r.canais).map(([c, d]) => `<dt>${NOME_CANAL[c] || c}</dt><dd>${d.map((x) => `<span class="tag">${x}</span>`).join("")}</dd>`).join("")}
-    <dt>Outros depósitos</dt><dd>removidos</dd>
+    ${r.ordem_canais.map((c) => `<dt>${NOME_CANAL[c] || c}</dt><dd>${((r.centros_por_canal || {})[c] || []).map((x) => `<span class="tag">${x}</span>`).join("")}${((r.canais || {})[c] || []).length ? ` <small class="nota">depósito se o centro não estiver na regra: ${r.canais[c].join(", ")}</small>` : ""}</dd>`).join("")}
+    <dt>Outros centros/depósitos</dt><dd>removidos</dd>
     <dt>Transportadoras</dt><dd>remove ${r.transportadoras_excluidas.map((x) => `<span class="tag">${x}</span>`).join("")}</dd>
     ${Object.entries(r.status_cockpit).map(([c, l]) => `<dt>${c}</dt><dd>${l.map((x) => `<span class="tag">${x}</span>`).join("")}</dd>`).join("")}
     <dt>Flag de atualização</dt><dd>verde até ${r.flag_atualizacao_horas.verde_ate}h · amarelo até ${r.flag_atualizacao_horas.amarelo_ate}h</dd>
@@ -2119,9 +2119,120 @@ function renderQualidade() {
       ],
     });
   } else $("#g-hist").innerHTML = `<div class="vazio">A tendência aparece a partir da 2ª base publicada.</div>`;
+  renderRegrasBases();
   $("#t-hist").innerHTML = h.length ? `<div class="tabela-wrap" style="max-height:420px"><table class="t"><thead><tr><th>Extraída em</th><th>Processada em</th><th>Enviada por</th><th>Arquivo</th><th class="num">Linhas lidas</th><th class="num">Tratadas</th><th class="num">Em operação</th><th class="num">Aguard. coleta</th><th class="num">Expedidos no dia</th></tr></thead><tbody>
     ${[...h].reverse().map((s) => `<tr><td>${fmtDataHora(s.data_extracao)}</td><td>${fmtDataHora(s.processado_em)}</td><td>${esc(s.enviado_por)}</td><td>${esc(s.arquivo)}</td><td class="num">${fmt(s.linhas_lidas)}</td><td class="num">${fmt(s.linhas_tratadas)}</td><td class="num">${fmt(s.kpis.backlog_operacao)}</td><td class="num">${fmt(s.kpis.aguardando_coleta)}</td><td class="num">${fmt(s.kpis.expedidos_hoje)}</td></tr>`).join("")}
   </tbody></table></div>` : `<div class="vazio">Sem histórico publicado.</div>`;
+}
+
+// Regras de tratamento e cruzamento das bases: tudo vem de regras (dash.regras / sap.meta.config) e das
+// contagens de qualidade publicadas; nada de número fixo aqui. Só agregados e remessas já publicadas.
+function renderRegrasBases() {
+  const d = S.dash, q = d.qualidade, r = d.regras, sap = S.sap, cub = S.cub;
+  const tags = (l) => (l || []).map((x) => `<span class="tag">${esc(x)}</span>`).join("") || "–";
+  const nc = (c) => esc(NOME_CANAL[c] || c);
+  const tabela = (cab, linhas, num = []) => `<div class="tabela-wrap"><table class="t"><thead><tr>${cab.map((c, i) => `<th${num.includes(i) ? ' class="num"' : ""}>${esc(c)}</th>`).join("")}</tr></thead><tbody>${linhas.map((l) => `<tr>${l.map((v, i) => `<td${num.includes(i) ? ' class="num"' : ""}>${v}</td>`).join("")}</tr>`).join("") || `<tr><td colspan="${cab.length}" class="zero">nenhum</td></tr>`}</tbody></table></div>`;
+  const pares = (o) => Object.entries(o || {}).sort((a, b) => b[1] - a[1]);
+  const bloco = (titulo, resumo, corpo, aberto) => `<details class="regra-bloco"${aberto ? " open" : ""}><summary><b>${titulo}</b><span>${resumo}</span></summary><div class="regra-corpo">${corpo}</div></details>`;
+  const ordem = r.ordem_canais || Object.keys(r.canais || {});
+  const centros = r.centros_por_canal || {};
+  const dep = r.canais || {};
+  const origem = q.canal_origem || {};
+  const outros = pares(q.removido_outros_depositos);
+  const div = pares(q.canal_por_deposito_divergente), semDep = pares(q.canal_deposito_sem_canal_proprio);
+  const comp = r.dias_sla;
+
+  // ---- WMS
+  const pzs = r.prazos_faturamento_horas || {}, ref = r.data_referencia_por_canal || {};
+  const stLinhas = Object.entries(r.status_cockpit || {}).map(([c, l]) => [esc(c), tags(l)]);
+  const san = r.sanidade_base || {};
+  const wms = `
+    <h3>Centro, depósito e tipo</h3>
+    <p>Da coluna <b>Classificação Tipo Pedido</b> saem três campos: <code>B124_B137 - REJEIT. PROD.CAC</code> → centro <b>B124</b>, depósito <b>B137</b>, tipo <b>REJEIT. PROD.CAC</b>. Sem esse padrão o pedido fica <i>sem classificação</i>.</p>
+    <h3>Canal: primeiro o centro</h3>
+    <ol class="regra-passos">
+      <li><b>Centro</b> da tabela abaixo define o canal (${fmt(origem.centro)} pedidos nesta base).</li>
+      <li>Só se o centro não estiver na tabela, vale o <b>depósito</b> (${fmt(origem.deposito)} pedidos nesta base).</li>
+      <li>Nem centro nem depósito na regra: o pedido sai do escopo do Cockpit (contado por centro_depósito).</li>
+    </ol>
+    ${tabela(["Canal", "Centros (regra principal)", "Depósitos (só se o centro não estiver na regra)"], ordem.map((c) => [nc(c), tags(centros[c]), tags(dep[c])]))}
+    <p class="nota">Um depósito pode atender mais de um canal (ex. B137, rejeitados/avaria, aparece em E-commerce, Lojas e Garantia): por isso o depósito não decide o canal quando o centro é conhecido. O depósito continua disponível como filtro.</p>
+    ${div.length ? `<p>Pedidos em que o depósito sozinho indicaria outro canal (vale o do centro): ${div.map(([k, v]) => `<span class="tag">${esc(k)} · ${fmt(v)}</span>`).join("")}</p>` : `<p>Nenhum pedido em que o depósito indicaria outro canal.</p>`}
+    ${semDep.length ? `<p>Depósito sem canal próprio, canal pelo centro: ${semDep.map(([k, v]) => `<span class="tag">${esc(k)} · ${fmt(v)}</span>`).join("")}</p>` : ""}
+    <h3>Exclusões desta base</h3>
+    ${tabela(["Regra", "Pedidos"], [
+      [`Transportadora ${tags(r.transportadoras_excluidas)} → vão para a aba Transferências`, fmt(q.removido_transportadora_excluida)],
+      ["Sem classificação (sem centro/depósito)", fmt(q.removido_sem_classificacao)],
+      [`Centro/depósito fora da regra${outros.length ? ": " + outros.map(([k, v]) => `${esc(k)} (${fmt(v)})`).join(", ") : ""}`, fmt(outros.reduce((a, [, v]) => a + v, 0))],
+      ["Pedido de Venda duplicado (fica a última ocorrência; pedido vazio nunca é duplicado)", fmt(q.pedidos_duplicados_removidos)],
+    ], [1])}
+    <h3>Status WMS → Cockpit</h3>
+    ${tabela(["Etapa do Cockpit", "Status do WMS"], stLinhas)}
+    ${pares(q.status_nao_mapeados).length ? `<p>Status sem regra (viram "0. Status não mapeado"): ${pares(q.status_nao_mapeados).map(([k, v]) => `<span class="tag">${esc(k)} · ${fmt(v)}</span>`).join("")}</p>` : ""}
+    <h3>Data de referência e prazos por canal</h3>
+    ${tabela(["Canal", "Data de referência", "Prazo até faturar", "Em risco a partir de", "Sem data (caiu para padrão)"], ordem.map((c) => [nc(c), esc(ref[c] || r.data_referencia_padrao), pzs[c] != null ? `${fmt(pzs[c])} h` : "–", pzs[c] != null ? `${fmt(pzs[c] * (r.prazo_risco_pct ?? 0.75))} h (${fmtPct(r.prazo_risco_pct)})` : "–", fmt((q.data_referencia_fallback || {})[c] || 0)]), [2, 3, 4])}
+    <p class="nota">Emitido em não tem hora: conta a partir de 00:00 do dia. Vazio cai para <b>${esc(r.data_referencia_padrao)}</b>. % faturado no prazo em ${fmt(comp)} dias.</p>
+    <h3>Sanidade da base</h3>
+    <p>${san.ativa === false ? "Desligada." : `Uma base com menos de <b>${fmtPct(san.minimo_pct_linhas_anterior)}</b> das linhas da base anterior é tratada como parcial: vai para o histórico, mas o painel publicado continua com a anterior.`}</p>
+    <h3>Anonimização (repositório público)</h3>
+    <p>Só estas colunas são guardadas e publicadas: ${tags(r.colunas_publicadas_base)}. Qualquer outra coluna é descartada. O <b>Destinatário</b> vira <b>${esc(r.marcador_cliente || "(CLIENTE)")}</b> (exceto destinatário interno de transferência) e sai da base tratada publicada.</p>`;
+
+  // ---- ZSD042
+  let zsd = `<p class="nota">Sem ZSD042 publicada.</p>`, zRes = "sem base";
+  if (sap && sap.zsd042) {
+    const cfg = sap.meta.config || {}, stx = cfg.status || {};
+    const porSt = {};
+    (sap.zsd042.resumo ? objs(sap.zsd042.resumo) : []).forEach((x) => { porSt[x["Status SAP"]] = (porSt[x["Status SAP"]] || 0) + (x.remessas || 0); });
+    const dv = sap.qualidade && sap.qualidade.divergencia_canal;
+    const ex = dv && dv.exemplos ? objs(dv.exemplos) : [];
+    const ord = ["pendente", "bloqueada", "fora_periodo", "no_wms", "sem_base_wms"];
+    const desc = { pendente: "Liberada no SAP e ainda não está no WMS", bloqueada: "Lista de bloqueadas (motivo em Bloq.Fat.Fornecimento)", fora_periodo: "Criada antes do início da base WMS do canal (data de referência)", no_wms: "Remessa encontrada no WMS (inclusive transferências e pedidos fora do escopo)", sem_base_wms: "Sem base do WMS carregada para cruzar" };
+    zRes = `${fmt(sap.meta.zsd042 && sap.meta.zsd042.remessas)} remessas${dv ? ` · ${fmt(dv.total)} com canal divergente` : ""}`;
+    zsd = `
+      <h3>Chave</h3>
+      <p><b>Remessa</b> do SAP = <b>Pedido de Venda</b> do WMS, normalizados como texto, sem espaços e sem zeros à esquerda. Várias linhas (itens) da mesma remessa viram uma.</p>
+      <h3>Canal no SAP</h3>
+      <p>Vem do <b>Canal distribuição</b>: ${Object.entries(cfg.canais_distribuicao || {}).map(([k, v]) => `<span class="tag">${esc(k)} → ${nc(v)}</span>`).join("")}. Nas visões do SAP vale este canal; nas visões do WMS vale a regra do centro.</p>
+      <h3>Situação da remessa</h3>
+      ${tabela(["Situação", "Regra", "Remessas"], ord.filter((k) => stx[k]).map((k) => [esc(stx[k]), desc[k], fmt(porSt[stx[k]] || 0)]), [2])}
+      <p class="nota">Idade da pendência (desde a criação no SAP): atenção a partir de ${fmt(cfg.idade_pendente_atencao_horas)} h, crítica a partir de ${fmt(cfg.idade_pendente_critica_horas)} h. Tempo de integração SAP → WMS: alvo de ${fmt(cfg.integracao_alvo_horas)} h.</p>
+      <h3>Divergência de canal WMS × SAP</h3>
+      ${dv ? `<p>${fmt(dv.remessas_comparadas)} remessas nas duas bases; <b>${fmt(dv.total)}</b> com canal diferente${pares(dv.por_par).length ? ": " + pares(dv.por_par).map(([k, v]) => `<span class="tag">${esc(k.replace(/[A-Z-]+/g, (c) => NOME_CANAL[c] || c))} · ${fmt(v)}</span>`).join("") : "."}</p>
+        ${ex.length ? `<div class="regra-ex">${tabela(["Remessa", "Centro WMS", "Depósito WMS", "Canal WMS", "Canal SAP"], ex.map((x) => [esc(x.Remessa), esc(x["Centro WMS"]), esc(x["Depósito WMS"]), nc(x["Canal WMS"]), nc(x["Canal SAP"])]))}</div>${dv.total > ex.length ? `<p class="nota">Mostrando ${fmt(ex.length)} de ${fmt(dv.total)}.</p>` : ""}` : ""}` : `<p class="nota">Sem cruzamento com o WMS.</p>`}`;
+  }
+
+  // ---- VL06O
+  let vl = `<p class="nota">Sem VL06O publicada.</p>`, vRes = "sem base";
+  if (sap && sap.meta && sap.meta.vl06o) {
+    const cfg = sap.meta.config || {}, sm = cfg.status_sm || {}, tr = sap.transferencias_resumo, c = (sap.qualidade || {}).vl06o_wms || {};
+    vRes = c.cruzado ? `${fmt(c.cruzadas)} de ${fmt(c.remessas_vl06o)} remessas cruzadas` : "sem cruzamento";
+    vl = `
+      <h3>Chave e status</h3>
+      <p>Mesma chave da ZSD042 (Remessa = Pedido de Venda). <b>St.mov.mercadorias</b>: ${Object.entries(sm).filter(([k]) => k !== "sem").map(([k, v]) => `<span class="tag">${esc(k)} → ${esc(v)}</span>`).join("")}; remessa com algum item em A fica A. <b>Data SM</b> é a saída realizada quando C e a planejada quando A. <b>Saída Mercads.</b> = Data SM só quando o status é C.</p>
+      <h3>Transferências</h3>
+      <p>Transferências = pedidos do WMS com transportadora ${tags(r.transportadoras_excluidas)}. O <b>FOB</b> vem do Incoterms da ZSD042 (${esc(cfg.incoterm_fob || "FOB")}), pela remessa.</p>
+      ${tr ? tabela(["Transferências", "SM concluída", "SM aberta", "Sem VL06O", "FOB"], [[fmt(tr.total), fmt(tr.concluidas), fmt(tr.abertas), fmt(tr.sem_vl06o), fmt(tr.fob)]], [0, 1, 2, 3, 4]) : ""}
+      <h3>VL06O × WMS (todas as remessas)</h3>
+      ${c.cruzado ? `${tabela(["Remessas VL06O", "No WMS", "Sem WMS", "Centro igual", "Centro diferente"], [[fmt(c.remessas_vl06o), fmt(c.cruzadas), fmt(c.sem_wms), fmt(c.centro_igual), fmt(c.centro_diferente)]], [0, 1, 2, 3, 4])}
+        ${pares(c.pares_centro_diferente).length ? `<p class="nota">Centro WMS → centro VL06O (só informativo; o centro do SAP pode ser outro): ${pares(c.pares_centro_diferente).map(([k, v]) => `<span class="tag">${esc(k)} · ${fmt(v)}</span>`).join("")}</p>` : ""}` : `<p class="nota">Sem cruzamento (${esc(c.motivo || "sem dados")}).</p>`}`;
+  }
+
+  // ---- Cubagem
+  let cb = `<p class="nota">Sem cubagem publicada.</p>`, cRes = "sem base";
+  if (cub) {
+    const co = cub.cobertura;
+    cRes = co ? `${fmt(co.com_cubagem)} de ${fmt(co.pedidos_abertos)} pedidos com cubagem` : "sem cruzamento";
+    cb = `<p>Cada pedido em aberto (etapas do acompanhamento, sem ${tags(r.transportadoras_excluidas)}) procura a cubagem primeiro pelo <b>Pedido de Venda</b> e, se não achar, pela <b>Nota Fiscal</b>. Cada linha da cubagem serve a um pedido só.</p>
+      ${co ? tabela(["Pedidos em aberto", "Com cubagem", "Pela nota fiscal", "Sem cubagem", "Linhas de cubagem sem pedido", "Transportadora divergente"], [[fmt(co.pedidos_abertos), `${fmt(co.com_cubagem)} (${fmtPct(co.pct)})`, fmt(co.via_nota_fiscal), fmt(co.sem_cubagem), fmt(co.cubagem_sem_pedido && co.cubagem_sem_pedido.linhas), fmt(co.transportadora_divergente)]], [0, 1, 2, 3, 4, 5]) : `<p class="nota">Sem cruzamento com a base principal.</p>`}`;
+  }
+
+  $("#q-trat-sub").textContent = `Regras ${d.meta.versao_regras || "–"} · base processada em ${fmtDataHora(d.meta.processado_em)}${sap && sap.meta ? ` · SAP cruzado em ${fmtDataHora(sap.meta.processado_em)}` : ""} · as contagens são da base atual`;
+  $("#q-trat").innerHTML = `<div class="regras-bases">
+    ${bloco("Base WMS (Acompanhamento Geral)", `${fmt(q.linhas_lidas)} linhas → ${fmt(q.linhas_tratadas)} pedidos · canal pelo centro`, wms, true)}
+    ${bloco("Cruzamento ZSD042 ↔ WMS", zRes, zsd)}
+    ${bloco("Cruzamento VL06O ↔ WMS", vRes, vl)}
+    ${bloco("Cubagem ↔ WMS", cRes, cb)}
+  </div>`;
 }
 
 // ============================================================ render geral
