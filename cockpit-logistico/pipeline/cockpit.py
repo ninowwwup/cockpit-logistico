@@ -1398,9 +1398,23 @@ def _iso_s(s: pd.Series) -> pd.Series:
     return s.dt.strftime("%Y-%m-%dT%H:%M:%S")
 
 
-def _canal_sap(cod: pd.Series, cfg: dict) -> pd.Series:
+def centro_sap_para_wms(centro: pd.Series, cfg: dict) -> pd.Series:
+    """Centro do SAP no código do WMS ('centros_sap_wms', ex. SAP B125 = WMS B124); os demais ficam iguais."""
+    eq = {str(k).upper(): str(v).upper() for k, v in (cfg.get("centros_sap_wms") or {}).items()}
+    return centro.map(lambda c: eq.get(str(c).upper(), str(c).upper()) if isinstance(c, str) and c else None)
+
+
+def _canal_sap(cod: pd.Series, cfg: dict, centro: pd.Series | None = None, regras: dict | None = None) -> pd.Series:
+    """Canal pelo Canal distribuição. Códigos em 'canais_pelo_centro' (ex. 22, devoluções/rejeitados do depósito
+    B137, que acontecem em qualquer centro) não definem canal: vale o canal do centro (mesma regra do WMS)."""
     mapa = {_cod(k): v for k, v in cfg["canais_distribuicao"].items()}
-    return cod.map(lambda c: mapa.get(c) if isinstance(c, str) else None)
+    canal = cod.map(lambda c: mapa.get(c) if isinstance(c, str) else None)
+    pelo_centro = {_cod(k) for k in (cfg.get("canais_pelo_centro") or [])}
+    if centro is not None and regras is not None and pelo_centro:
+        cen, _ = mapas_canal(regras)
+        m = cod.map(lambda c: isinstance(c, str) and c in pelo_centro)
+        canal = canal.where(~m, centro_sap_para_wms(centro, cfg).map(lambda c: cen.get(c) if c else None))
+    return canal
 
 
 def _junta(s: pd.Series):
@@ -1463,7 +1477,9 @@ def tratar_zsd042(df_bruto: pd.DataFrame, regras: dict, nome_arquivo: str = ""):
     q["remessas_sem_lista"] = int((out["Lista"] == "").sum())
     out = out[out["Lista"] != ""].copy()
     out.loc[out["Lista"] != "Bloqueada", "Bloqueio"] = None
-    out["Canal"] = _canal_sap(out["Canal cód."], cfg)
+    out["Canal"] = _canal_sap(out["Canal cód."], cfg, out["Centro SAP"], regras)
+    pc = {_cod(k) for k in (cfg.get("canais_pelo_centro") or [])}
+    q["canal_pelo_centro"] = {str(k): int(v) for k, v in out.loc[out["Canal cód."].isin(pc), "Canal cód."].value_counts().items()}
     nao = out[out["Canal"].isna()]["Canal cód."].fillna("(vazio)").value_counts()
     q["canais_nao_mapeados"] = {str(k): int(v) for k, v in nao.items()}
     out["Canal"] = out["Canal"].where(out["Canal"].notna(), out["Canal cód."].map(lambda x: f"Canal {x}" if isinstance(x, str) and x else "(sem canal)"))
@@ -1505,7 +1521,7 @@ def tratar_vl06o(df_bruto: pd.DataFrame, regras: dict, nome_arquivo: str = ""):
     out["Itens"] = g.size()
     out = out.reset_index()
     out["Status SM"] = np.select([out["_a"].astype(bool), out["_c"].astype(bool)], ["A", "C"], "")
-    out["Canal"] = _canal_sap(out["Canal cód."], cfg)
+    out["Canal"] = _canal_sap(out["Canal cód."], cfg, out["Centro SAP"], regras)
     out["Canal"] = out["Canal"].where(out["Canal"].notna(), out["Canal cód."].map(lambda x: f"Canal {x}" if isinstance(x, str) and x else "(sem canal)"))
     out["Qtd"] = out["Qtd"].round(3)
     out["Data SM"] = _iso_s(pd.to_datetime(out["Data SM"]))
@@ -1599,9 +1615,10 @@ def _divergencia_canal(z: pd.DataFrame, idx: pd.DataFrame, max_exemplos: int = 2
             "por_par": {str(k): int(v) for k, v in pares.items()}, "exemplos": _registros(ex)}
 
 
-def _conferir_vl06o(vl: dict | None, idx: pd.DataFrame, cruza: bool) -> dict:
+def _conferir_vl06o(vl: dict | None, idx: pd.DataFrame, cruza: bool, cfg: dict | None = None) -> dict:
     """VL06O × WMS pela Remessa = Pedido de Venda (pedidos e transferências): quantas cruzam e se o centro bate.
-    O centro do SAP pode ser outro (ex. SAP B125, WMS B124): os pares só informam."""
+    Centros equivalentes ('centros_sap_wms', ex. SAP B125 = WMS B124) contam como iguais."""
+    cfg = cfg or {}
     if not vl:
         return {"cruzado": False, "motivo": "sem VL06O"}
     v = vl["df"].drop_duplicates("Remessa", keep="last")
@@ -1610,10 +1627,12 @@ def _conferir_vl06o(vl: dict | None, idx: pd.DataFrame, cruza: bool) -> dict:
     no = v["Remessa"].isin(idx.index)
     x = v[no]
     cw = x["Remessa"].map(idx["Centro"])
-    igual = cw.astype(str) == x["Centro SAP"].astype(str)
+    cs = centro_sap_para_wms(x["Centro SAP"], cfg)
+    igual = cw.astype(str) == cs.astype(str)
+    equiv = int((igual & (cs.astype(str) != x["Centro SAP"].astype(str).str.upper())).sum())
     pares = (cw.fillna("(vazio)").astype(str) + " → " + x["Centro SAP"].fillna("(vazio)").astype(str))[~igual].value_counts()
     return {"cruzado": True, "remessas_vl06o": int(len(v)), "cruzadas": int(no.sum()), "sem_wms": int((~no).sum()),
-            "centro_igual": int(igual.sum()), "centro_diferente": int((~igual).sum()),
+            "centro_igual": int(igual.sum()), "centro_equivalente": equiv, "centro_diferente": int((~igual).sum()),
             "pares_centro_diferente": {str(k): int(val) for k, val in pares.head(30).items()}}
 
 
@@ -1695,6 +1714,9 @@ def montar_sap(zsd: dict | None, vl: dict | None, wms: dict | None, regras: dict
         z = zsd["df"].copy()
         z["_t"] = pd.to_datetime(z["Criada em"], errors="coerce")
         z["Centro WMS"] = z["Remessa"].map(idx["Centro"]) if cruza else None
+        # fora do WMS: centro esperado no WMS pela equivalência SAP→WMS (ex. B125 → B124), para os filtros de centro
+        z["Centro WMS"] = (z["Centro WMS"] if cruza else pd.Series(None, index=z.index, dtype=object)).where(
+            lambda c: c.notna(), centro_sap_para_wms(z["Centro SAP"], cfg))
         z["Depósito WMS"] = z["Remessa"].map(idx["Depósito"]) if cruza else None
         z["Status WMS"] = z["Remessa"].map(idx["Status Cockpit"]) if cruza else None
         if cruza and fora_wms:
@@ -1772,7 +1794,7 @@ def montar_sap(zsd: dict | None, vl: dict | None, wms: dict | None, regras: dict
         qual["integracao"] = {"inconsistentes": integ["inconsistentes"]}
     if z_ok and cruza:
         qual["divergencia_canal"] = div_canal
-    qual["vl06o_wms"] = _conferir_vl06o(vl, idx, cruza)
+    qual["vl06o_wms"] = _conferir_vl06o(vl, idx, cruza, cfg)
 
     bases = {}  # as bases tratadas seguem no sap.json para refazer o cruzamento no navegador (VL06O: só o necessário)
     for nome, b in (("zsd042", zsd), ("vl06o", vl)):
