@@ -2194,6 +2194,8 @@ function renderRegrasBases() {
       <p><b>Remessa</b> do SAP = <b>Pedido de Venda</b> do WMS, normalizados como texto, sem espaços e sem zeros à esquerda. Várias linhas (itens) da mesma remessa viram uma.</p>
       <h3>Canal no SAP</h3>
       <p>Vem do <b>Canal distribuição</b>: ${Object.entries(cfg.canais_distribuicao || {}).map(([k, v]) => `<span class="tag">${esc(k)} → ${nc(v)}</span>`).join("")}. Nas visões do SAP vale este canal; nas visões do WMS vale a regra do centro.</p>
+      ${(cfg.canais_pelo_centro || []).length ? `<p>Canal distribuição que <b>não define canal</b>: ${cfg.canais_pelo_centro.map((k) => `<span class="tag">${esc(k)}</span>`).join("")} (devoluções/rejeitados do depósito B137, em qualquer centro): o canal vem do <b>centro</b>, como no WMS${Object.keys((sap.qualidade && sap.qualidade.zsd042 && sap.qualidade.zsd042.canal_pelo_centro) || {}).length ? ` (${pares(sap.qualidade.zsd042.canal_pelo_centro).map(([k, v]) => `${esc(k)}: ${fmt(v)} remessas`).join(", ")} nesta base)` : ""}.</p>` : ""}
+      ${Object.keys(cfg.centros_sap_wms || {}).length ? `<p>Centros com código diferente no SAP e no WMS (mesmo centro): ${Object.entries(cfg.centros_sap_wms).map(([a, b]) => `<span class="tag">SAP ${esc(a)} = WMS ${esc(b)}</span>`).join("")}.</p>` : ""}
       <h3>Situação da remessa</h3>
       ${tabela(["Situação", "Regra", "Remessas"], ord.filter((k) => stx[k]).map((k) => [esc(stx[k]), desc[k], fmt(porSt[stx[k]] || 0)]), [2])}
       <p class="nota">Idade da pendência (desde a criação no SAP): atenção a partir de ${fmt(cfg.idade_pendente_atencao_horas)} h, crítica a partir de ${fmt(cfg.idade_pendente_critica_horas)} h. Tempo de integração SAP → WMS: alvo de ${fmt(cfg.integracao_alvo_horas)} h.</p>
@@ -2215,7 +2217,8 @@ function renderRegrasBases() {
       ${tr ? tabela(["Transferências", "SM concluída", "SM aberta", "Sem VL06O", "FOB"], [[fmt(tr.total), fmt(tr.concluidas), fmt(tr.abertas), fmt(tr.sem_vl06o), fmt(tr.fob)]], [0, 1, 2, 3, 4]) : ""}
       <h3>VL06O × WMS (todas as remessas)</h3>
       ${c.cruzado ? `${tabela(["Remessas VL06O", "No WMS", "Sem WMS", "Centro igual", "Centro diferente"], [[fmt(c.remessas_vl06o), fmt(c.cruzadas), fmt(c.sem_wms), fmt(c.centro_igual), fmt(c.centro_diferente)]], [0, 1, 2, 3, 4])}
-        ${pares(c.pares_centro_diferente).length ? `<p class="nota">Centro WMS → centro VL06O (só informativo; o centro do SAP pode ser outro): ${pares(c.pares_centro_diferente).map(([k, v]) => `<span class="tag">${esc(k)} · ${fmt(v)}</span>`).join("")}</p>` : ""}` : `<p class="nota">Sem cruzamento (${esc(c.motivo || "sem dados")}).</p>`}`;
+        ${c.centro_equivalente ? `<p class="nota">Centro igual inclui ${fmt(c.centro_equivalente)} remessas de centros equivalentes (${Object.entries((sap.meta.config || {}).centros_sap_wms || {}).map(([a, b]) => `SAP ${esc(a)} = WMS ${esc(b)}`).join(", ")}).</p>` : ""}
+        ${pares(c.pares_centro_diferente).length ? `<p class="nota">Centro WMS → centro VL06O sem equivalência cadastrada: ${pares(c.pares_centro_diferente).map(([k, v]) => `<span class="tag">${esc(k)} · ${fmt(v)}</span>`).join("")}</p>` : ""}` : `<p class="nota">Sem cruzamento (${esc(c.motivo || "sem dados")}).</p>`}`;
   }
 
   // ---- Cubagem

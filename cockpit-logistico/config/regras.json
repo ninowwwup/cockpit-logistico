@@ -1,6 +1,6 @@
 {
   "_comentario": "Parâmetros de tratamento da base Senior WMS. Edite aqui para mudar regras sem mexer no código.",
-  "versao_regras": "2026-12-08.2",
+  "versao_regras": "2026-12-09",
 
   "transportadoras_excluidas": ["O PROPRIO"],
   "destinatarios_internos": ["SPRINGER CARRIER LTDA"],
@@ -59,6 +59,10 @@
   "sap": {
     "_comentario": "Bases do SAP: ZSD042 (remessas liberadas/bloqueadas para faturamento) e VL06O (remessas de saída, com status da saída de mercadorias). Detectadas pelas colunas; cruzam com o WMS pela Remessa = Pedido de Venda. VL06O: status = St.mov.mercadorias, data = Data SM (realizada se C, planejada se A); o Incoterm (FOB) vem da ZSD042.",
     "canais_distribuicao": { "24": "E-COMMERCE", "40": "LOJAS", "19": "GARANTIA" },
+    "_canais_pelo_centro": "Canal distribuição que não define canal sozinho: o canal vem do centro (mesma regra do WMS, centros_por_canal). 22 = devoluções/rejeitados do depósito B137, que acontecem em qualquer centro.",
+    "canais_pelo_centro": ["22"],
+    "_centros_sap_wms": "Centro do SAP → mesmo centro no WMS (códigos diferentes nos dois sistemas).",
+    "centros_sap_wms": { "B125": "B124" },
     "status": {
       "pendente": "0. Pendente de integração no WMS",
       "bloqueada": "Bloqueada no SAP",

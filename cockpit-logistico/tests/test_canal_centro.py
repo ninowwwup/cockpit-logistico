@@ -83,3 +83,22 @@ def test_blue_service_b416_e_garantia_em_qualquer_centro(regras):
     base, q = _tratar(regras, ["B158_B416 - BLUE SERVICE", "B159_B416 - BLUE SERVICE", "B158_B114 - LOJAS PA RAC"])
     assert list(base["Canal"]) == ["GARANTIA", "GARANTIA", "LOJAS"]
     assert q["canal_origem"]["deposito_fixo"] == 2 and q["canal_origem"]["centro"] == 1
+
+
+def test_canal_22_do_sap_vem_do_centro_e_b125_equivale_a_b124(regras):
+    w = wms(regras, [linha("8000000001", classif="B124_B137 - REJEIT")])
+    sap = sap_de(regras, [zl("8000000001", canal="22", centro="B125", dep="B137"),
+                          zl("8000000002", canal="22", centro="B158", dep="B137"),
+                          zl("8000000003", canal="22", centro="B999", dep="B137")],
+                 [vl("8000000001", centro="B125")], w=w)
+    z = tab(sap["zsd042"]["remessas"]).set_index("Remessa") if sap["zsd042"]["remessas"] else None
+    d = sap["qualidade"]["divergencia_canal"]
+    assert d["total"] == 0 and d["remessas_comparadas"] == 1           # 22 + centro B125 (= B124) → E-COMMERCE
+    assert sap["qualidade"]["zsd042"]["canal_pelo_centro"] == {"22": 3}
+    r = tab(sap["zsd042"]["resumo"])
+    assert set(r["Canal"]) >= {"E-COMMERCE", "LOJAS"}
+    assert "Canal 22" in set(r["Canal"])                               # centro desconhecido: fica sem canal mapeado
+    c = sap["qualidade"]["vl06o_wms"]
+    assert (c["centro_igual"], c["centro_equivalente"], c["centro_diferente"]) == (1, 1, 0)
+    if z is not None and "8000000002" in z.index:
+        assert z.loc["8000000002", "Centro WMS"] == "B158"               # fora do WMS: centro pelo SAP
