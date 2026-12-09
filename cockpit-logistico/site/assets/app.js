@@ -2151,6 +2151,7 @@ function renderRegrasBases() {
     <p>Da coluna <b>Classificação Tipo Pedido</b> saem três campos: <code>B124_B137 - REJEIT. PROD.CAC</code> → centro <b>B124</b>, depósito <b>B137</b>, tipo <b>REJEIT. PROD.CAC</b>. Sem esse padrão o pedido fica <i>sem classificação</i>.</p>
     <h3>Canal: primeiro o centro</h3>
     <ol class="regra-passos">
+      ${Object.keys(r.depositos_canal_fixo || {}).length ? `<li><b>Exceção por depósito</b>, vale antes do centro: ${Object.entries(r.depositos_canal_fixo).map(([d, c]) => `<span class="tag">${esc(d)} → ${nc(c)}</span>`).join(" ")} (${fmt(origem.deposito_fixo)} pedidos nesta base). Ex.: B416 (Blue Service) fica em centros de Lojas mas atende Garantia.</li>` : ""}
       <li><b>Centro</b> da tabela abaixo define o canal (${fmt(origem.centro)} pedidos nesta base).</li>
       <li>Só se o centro não estiver na tabela, vale o <b>depósito</b> (${fmt(origem.deposito)} pedidos nesta base).</li>
       <li>Nem centro nem depósito na regra: o pedido sai do escopo do Cockpit (contado por centro_depósito).</li>

@@ -373,15 +373,19 @@ def mapas_canal(regras: dict) -> tuple[dict, dict]:
 
 
 def definir_canal(centro: pd.Series, deposito: pd.Series, regras: dict) -> tuple[pd.Series, pd.Series, pd.Series]:
-    """Canal do pedido do WMS: (a) pelo centro ('centros_por_canal'); (b) só se o centro não estiver mapeado, pelo
+    """Canal do pedido do WMS: (0) exceção 'depositos_canal_fixo' (ex. B416 Blue Service → GARANTIA) vale antes de
+    tudo; (a) pelo centro ('centros_por_canal'); (b) só se o centro não estiver mapeado, pelo
     depósito ('canais'); (c) senão fica sem canal (fora do escopo). Devolve (canal, origem 'centro'/'deposito'/None,
     canal que o depósito sozinho indicaria). Depósito compartilhado (ex. B137) não está no mapa de depósitos."""
     cen, dep = mapas_canal(regras)
+    fixo = {str(k).upper(): v for k, v in (regras.get("depositos_canal_fixo") or {}).items()}
+    dep_u = deposito.astype("string").str.upper()
+    c_fix = dep_u.map(fixo)
     c_cen = centro.astype("string").str.upper().map(cen)
-    c_dep = deposito.astype("string").str.upper().map(dep)
-    canal = c_cen.where(c_cen.notna(), c_dep)
-    origem = pd.Series(np.where(c_cen.notna(), "centro", np.where(c_dep.notna(), "deposito", None)),
-                       index=centro.index, dtype=object)
+    c_dep = dep_u.map(dep)
+    canal = c_fix.where(c_fix.notna(), c_cen.where(c_cen.notna(), c_dep))
+    origem = pd.Series(np.where(c_fix.notna(), "deposito_fixo", np.where(c_cen.notna(), "centro",
+                                np.where(c_dep.notna(), "deposito", None))), index=centro.index, dtype=object)
     return canal.astype(object).where(canal.notna(), None), origem, c_dep.astype(object).where(c_dep.notna(), None)
 
 
@@ -440,7 +444,7 @@ def tratar(df_bruto: pd.DataFrame, regras: dict, nome_arquivo: str = ""):
     df = df[~dup]
 
     # Origem do canal e onde o depósito sozinho indicaria outro canal (conferência da regra do centro)
-    q["canal_origem"] = {k: int((df["_canal_origem"] == k).sum()) for k in ("centro", "deposito")}
+    q["canal_origem"] = {k: int((df["_canal_origem"] == k).sum()) for k in ("deposito_fixo", "centro", "deposito")}
     par = df["Centro"].astype(str) + "_" + df["Depósito"].astype(str)
     por_centro = df["_canal_origem"] == "centro"
     div = por_centro & df["_canal_dep"].notna() & (df["_canal_dep"] != df["Canal"])

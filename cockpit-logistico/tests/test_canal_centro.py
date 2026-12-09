@@ -17,7 +17,7 @@ def test_b137_segue_o_canal_do_centro(regras):
                                "B158_B137 - AVARIA EMBALAGEM", "B179_B137 - REJEIT"])
     assert list(base["Canal"]) == ["E-COMMERCE", "E-COMMERCE", "LOJAS", "GARANTIA"]
     assert list(base["Depósito"]) == ["B137"] * 4          # o depósito continua como dimensão
-    assert q["canal_origem"] == {"centro": 4, "deposito": 0}
+    assert q["canal_origem"] == {"deposito_fixo": 0, "centro": 4, "deposito": 0}
     assert q["removido_outros_depositos"] == {}
     assert q["canal_deposito_sem_canal_proprio"] == {"B124_B137": 1, "B123_B137": 1, "B158_B137": 1, "B179_B137": 1}
 
@@ -25,7 +25,7 @@ def test_b137_segue_o_canal_do_centro(regras):
 def test_centro_nao_mapeado_cai_para_o_deposito(regras):
     base, q = _tratar(regras, ["B777_B110 - X", "B777_B114 - X", "B777_B412 - X"])
     assert list(base["Canal"]) == ["E-COMMERCE", "LOJAS", "GARANTIA"]
-    assert q["canal_origem"] == {"centro": 0, "deposito": 3}
+    assert q["canal_origem"] == {"deposito_fixo": 0, "centro": 0, "deposito": 3}
 
 
 def test_centro_nao_mapeado_com_b137_fica_fora_do_escopo(regras):
@@ -77,3 +77,9 @@ def test_sem_base_wms_nao_ha_cruzamento(regras):
     sap = sap_de(regras, [zl("1")], [vl("1")])
     assert "divergencia_canal" not in sap["qualidade"]
     assert sap["qualidade"]["vl06o_wms"] == {"cruzado": False, "motivo": "sem base WMS", "remessas_vl06o": 1}
+
+
+def test_blue_service_b416_e_garantia_em_qualquer_centro(regras):
+    base, q = _tratar(regras, ["B158_B416 - BLUE SERVICE", "B159_B416 - BLUE SERVICE", "B158_B114 - LOJAS PA RAC"])
+    assert list(base["Canal"]) == ["GARANTIA", "GARANTIA", "LOJAS"]
+    assert q["canal_origem"]["deposito_fixo"] == 2 and q["canal_origem"]["centro"] == 1
