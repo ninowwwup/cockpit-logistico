@@ -89,6 +89,9 @@
   "dias_leadtime": 7,
   "dias_series": 21,
 
+  "_retencao_historico": "Retenção automática (o histórico vive no branch 'dados'): pastas completas das bases (crua, tratada, visões) ficam dias_bases_completas dias; a linha de KPIs de cada base fica no índice (historico*.json, aba Histórico) por dias_indice_kpis dias. A base publicada e a última de cada tipo (WMS, cubagem, ZSD042, VL06O) nunca são apagadas.",
+  "retencao_historico": { "dias_bases_completas": 7, "dias_indice_kpis": 90 },
+
   "colunas_publicaveis": {
     "_comentario": "LISTA BRANCA do que é guardado no repositório público (base crua) e enviado pelo navegador: só as colunas que o pipeline realmente usa. Qualquer outra coluna (valor da NF, cidade/UF, observação, usuários, CNPJ, nome do cliente, preço, recebedor...) é DESCARTADA, inclusive colunas novas que o WMS/SAP passe a exportar. Nomes comparados sem acento, pontuação e caixa. Para o Cockpit passar a usar uma coluna nova, ela precisa ser incluída aqui.",
     "base": ["Depositante", "Pedido de Venda", "Nota Fiscal", "Classificação Tipo Pedido", "Destinatário", "Onda", "Status", "Transportadora", "Carga", "Qtde Uni", "Qtde SKU", "Qtde Volume", "Cadastrada em", "Emitido em", "Onda Gerada em", "Separado em", "Conferido em", "Faturado em", "Expedido em"],

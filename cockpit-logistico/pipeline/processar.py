@@ -29,7 +29,7 @@ import os
 import re
 import shutil
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -373,8 +373,10 @@ def _reprocessar_lote(brutas, processa, dados: Path, regras: dict, erros: list |
 def reprocessar_cubagem(dados: Path, regras: dict, erros: list | None = None) -> int:
     """Reaplica as regras atuais em todas as cubagens cruas do histórico."""
     brutas = sorted((dados / PASTA_CUBAGEM).glob("*/*/bruta.*.gz"))
+    sobras = _linhas_sem_pasta(dados, PASTA_CUBAGEM)
     (dados / "publicado" / "historico_cubagem.json").unlink(missing_ok=True)
     _reprocessar_lote(brutas, processar_cubagem_arquivo, dados, regras, erros)
+    _devolver_linhas(dados, PASTA_CUBAGEM, sobras)
     return len(brutas)
 
 
@@ -481,8 +483,10 @@ def recalcular_sap(dados: Path, regras: dict):
 def reprocessar_sap(dados: Path, regras: dict, erros: list | None = None) -> int:
     """Reaplica as regras atuais em todas as bases SAP cruas do histórico."""
     brutas = sorted((dados / PASTA_SAP).glob("*/*/bruta.*.gz"))
+    sobras = _linhas_sem_pasta(dados, PASTA_SAP)
     (dados / "publicado" / "historico_sap.json").unlink(missing_ok=True)
     _reprocessar_lote(brutas, processar_sap_arquivo, dados, regras, erros)
+    _devolver_linhas(dados, PASTA_SAP, sobras)
     return len(brutas)
 
 
@@ -504,14 +508,121 @@ def reprocessar_tudo(dados: Path, regras: dict, erros: list | None = None) -> in
     outras: vai para `erros` e para data/rejeitados/log.json."""
     brutas = sorted((dados / "historico").glob("*/*/bruta.*.gz"))
     pub = dados / "publicado"
+    sobras = _linhas_sem_pasta(dados, "historico")
     for arq in ("dashboard.json", "historico.json", "base_tratada.csv.gz", "versao.json"):
         (pub / arq).unlink(missing_ok=True)
     _reprocessar_lote(brutas, processar_arquivo, dados, regras, erros)
+    _devolver_linhas(dados, "historico", sobras)
     reprocessar_cubagem(dados, regras, erros)
     recalcular_cubagem(dados, regras)
     reprocessar_sap(dados, regras, erros)
     recalcular_sap(dados, regras)
     return len(brutas)
+
+
+# ----------------------------------------------------------------------------- retenção do histórico
+# O histórico vive no branch 'dados' (um commit órfão por execução). regras.json › retencao_historico:
+#   dias_bases_completas  pastas AAAA-MM-DD/HHMM__<arquivo>/ (crua, tratada, visões) mais antigas que isso são apagadas,
+#                         menos a base publicada e a última de cada tipo (WMS, cubagem, ZSD042, VL06O);
+#   dias_indice_kpis      linhas dos índices (publicado/historico*.json) mais antigas que isso saem. Até lá a linha de
+#                         KPIs fica mesmo sem a pasta da base (a aba Histórico não perde a tendência).
+INDICES_HISTORICO = {"historico": "historico.json", PASTA_CUBAGEM: "historico_cubagem.json", PASTA_SAP: "historico_sap.json"}
+
+
+def _ler_json(arq: Path):
+    try:
+        return json.loads(arq.read_text("utf-8"))
+    except Exception:
+        return None
+
+
+def _data_da_pasta(pasta: Path):
+    """AAAA-MM-DD/HHMM__<arquivo> -> datetime da extração (None se o nome não segue o padrão: não é apagada)."""
+    try:
+        return datetime.strptime(f"{pasta.parent.name} {pasta.name[:4]}", "%Y-%m-%d %H%M")
+    except ValueError:
+        return None
+
+
+def _tem_pasta(dados: Path, sub: str, h: dict) -> bool:
+    """A pasta completa da base de uma linha do índice ainda existe? (mesma resolução de base_anterior)"""
+    if not h.get("pasta"):
+        return False
+    pasta = Path(h["pasta"])
+    pasta = pasta if pasta.is_absolute() else RAIZ / pasta
+    if pasta.is_dir():
+        return True
+    return (dados / sub / str(h.get("data_extracao", ""))[:10] / pasta.name).is_dir()
+
+
+def _linhas_sem_pasta(dados: Path, sub: str) -> list:
+    """Linhas do índice cuja pasta a retenção já apagou: o reprocessamento não as refaz, então são guardadas."""
+    idx = _ler_json(dados / "publicado" / INDICES_HISTORICO[sub])
+    return [h for h in idx if isinstance(h, dict) and not _tem_pasta(dados, sub, h)] if isinstance(idx, list) else []
+
+
+def _devolver_linhas(dados: Path, sub: str, linhas: list):
+    """Devolve ao índice reprocessado as linhas sem pasta (as refeitas, mesma extração e tipo, prevalecem)."""
+    if not linhas:
+        return
+    arq = dados / "publicado" / INDICES_HISTORICO[sub]
+    idx = _ler_json(arq) if arq.exists() else []
+    idx = idx if isinstance(idx, list) else []
+    chave = lambda s: (s.get("data_extracao", ""), s.get("tipo", ""))  # noqa: E731
+    tem = {chave(s) for s in idx}
+    idx += [h for h in linhas if chave(h) not in tem]
+    idx.sort(key=chave)
+    salvar_json(idx, arq)
+
+
+def aplicar_retencao(dados: Path, regras: dict, agora: datetime) -> dict:
+    """Apaga do histórico as pastas de bases mais antigas que dias_bases_completas (nunca a publicada nem a última
+    de cada tipo) e as linhas dos índices mais antigas que dias_indice_kpis. `agora` sem fuso, horário de Brasília.
+    Devolve quanto foi apagado: pastas por árvore do histórico e linhas de índice ('indice_kpis')."""
+    cfg = regras.get("retencao_historico") or {}
+    apagado = {sub: 0 for sub in INDICES_HISTORICO} | {"indice_kpis": 0}
+    dash = _ler_json(dados / "publicado" / "dashboard.json")
+    publicada = (dash.get("meta") or {}).get("data_extracao") if isinstance(dash, dict) else None
+
+    if cfg.get("dias_bases_completas") is not None:
+        corte = agora - timedelta(days=cfg["dias_bases_completas"])
+        for sub in INDICES_HISTORICO:
+            raiz = dados / sub
+            pastas = sorted(p for p in raiz.glob("*/*") if p.is_dir())   # AAAA-MM-DD/HHMM__ ordena por extração
+            ultima = {}   # tipo -> pasta mais recente que o cruzamento usa (com tratada; no SAP, com meta.tipo)
+            for p in pastas:
+                if not (p / "tratada.csv.gz").exists():
+                    continue
+                tipo = (_ler_json(p / "meta.json") or {}).get("tipo") if sub == PASTA_SAP else ""
+                if tipo is not None:
+                    ultima[tipo] = p
+            manter = set(ultima.values())
+            for p in pastas:
+                d = _data_da_pasta(p)
+                if d is None or d >= corte or p in manter:
+                    continue
+                if sub == "historico" and publicada and \
+                        ((_ler_json(p / "dashboard.json") or {}).get("meta") or {}).get("data_extracao") == publicada:
+                    continue
+                shutil.rmtree(p)
+                apagado[sub] += 1
+            for dia in (raiz.glob("*") if raiz.exists() else []):
+                if dia.is_dir() and not any(dia.iterdir()):
+                    dia.rmdir()
+
+    if cfg.get("dias_indice_kpis") is not None:
+        corte_i = (agora - timedelta(days=cfg["dias_indice_kpis"])).strftime("%Y-%m-%dT%H:%M:%S")
+        for nome in INDICES_HISTORICO.values():
+            arq = dados / "publicado" / nome
+            idx = _ler_json(arq) if arq.exists() else None
+            if not isinstance(idx, list):
+                continue
+            fica = [h for h in idx if not isinstance(h, dict) or str(h.get("data_extracao", "")) >= corte_i
+                    or h.get("data_extracao") == publicada]
+            if len(fica) != len(idx):
+                apagado["indice_kpis"] += len(idx) - len(fica)
+                salvar_json(fica, arq)
+    return apagado
 
 
 def versao_site() -> str:
@@ -617,6 +728,12 @@ def main():
     if not arquivos:
         print("Nenhuma base nova em data/entrada/.")
     aplicar_avisos(dados)
+    try:   # retenção não pode impedir a publicação
+        apagado = aplicar_retencao(dados, regras, datetime.now(cockpit.TZ_BR).replace(tzinfo=None))
+        if any(apagado.values()):
+            print(f"retenção do histórico (apagado): {apagado}")
+    except Exception as e:  # noqa: BLE001
+        print(f"::warning::Retenção do histórico falhou: {_motivo(e)}")
     if a.build_site:
         build_site(Path(a.build_site), dados)
     if erros:
