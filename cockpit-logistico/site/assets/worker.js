@@ -108,8 +108,8 @@ function garanteOpenpyxl(py) {
 async function basePublicada() {
   try {
     const [meta, csv] = await Promise.all([
-      fetch("../data/dashboard.json", { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)),
-      fetch("../data/base_tratada.csv.gz", { cache: "no-store" }).then((r) => (r.ok ? r.arrayBuffer() : null)),
+      fetch(`../data/dashboard.json?t=${Date.now()}`, { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)),
+      fetch(`../data/base_tratada.csv.gz?t=${Date.now()}`, { cache: "no-store" }).then((r) => (r.ok ? r.arrayBuffer() : null)),
     ]);
     if (!meta || !csv) return null;
     return { ext: meta.meta.data_extracao, buf: new Uint8Array(csv) };

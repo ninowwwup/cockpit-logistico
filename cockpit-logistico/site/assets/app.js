@@ -40,6 +40,7 @@ const pad = (n) => String(n).padStart(2, "0");
 const fmtDataHora = (iso) => { if (!iso) return "–"; const p = partesBR(dtBR(iso)); return `${pad(p.d)}/${pad(p.m + 1)} ${pad(p.h)}:${pad(p.mi)}`; };
 const fmtDiaCurto = (ymd) => { const [a, m, d] = ymd.split("-"); return `${pad(+d)}/${MES[+m - 1]}`; };
 const fmtDiaLongo = (ymd) => { const [a, m, d] = ymd.split("-"); return `${d}/${m}/${a}`; };
+const fmtDia = (iso) => { if (!iso) return "–"; const p = partesBR(dtBR(iso)); return `${pad(p.d)}/${pad(p.m + 1)}`; };
 const fmtDataHoraCompleta = (iso) => { if (!iso) return ""; const p = partesBR(dtBR(iso)); return `${pad(p.d)}/${pad(p.m + 1)}/${p.a} ${pad(p.h)}:${pad(p.mi)}`; };
 // Data de referência por canal (E-commerce: Emitido em, só data, conta de 00:00 · Lojas/Garantia: Cadastrada em)
 const REF = "Data referência";
@@ -161,7 +162,7 @@ function prepara(dash) {
 
 // Cubagem (m³): arquivo à parte, importado ~1x por dia. Não existir não é erro e não entra no alarme de atualização.
 async function buscaCubagem() {
-  try { const r = await fetch("data/cubagem.json", { cache: "no-store" }); return r.ok ? await r.json() : null; } catch { return null; }
+  try { const r = await fetch(`data/cubagem.json?t=${Date.now()}`, { cache: "no-store" }); return r.ok ? await r.json() : null; } catch { return null; }
 }
 async function atualizaCubPublicada() {
   if (S.origem !== "publicado" || S.cubLocal || !S.dash) return;
@@ -172,7 +173,7 @@ async function atualizaCubPublicada() {
 }
 // SAP (ZSD042 + VL06O): arquivo à parte, atualizado por importação (script SAP + Importar base › ZSD042/VL06O). Não existir não é erro.
 async function buscaSap() {
-  try { const r = await fetch("data/sap.json", { cache: "no-store" }); return r.ok ? await r.json() : null; } catch { return null; }
+  try { const r = await fetch(`data/sap.json?t=${Date.now()}`, { cache: "no-store" }); return r.ok ? await r.json() : null; } catch { return null; }
 }
 async function atualizaSapPublicada() {
   if (S.origem !== "publicado" || S.sapLocal.length || !S.dash) return;
@@ -201,11 +202,18 @@ function atualizaSeloCub() {
   }
 }
 
+// data/versao.json é minúsculo e é o que se consulta para saber se há base nova. O GitHub Pages serve data/*.json com
+// max-age=600 e o cache:"no-store" não fura o CDN; o ?t= (URL única a cada chamada) fura.
+async function buscaVersao() {
+  try { const r = await fetch(`data/versao.json?t=${Date.now()}`, { cache: "no-store" }); return r.ok ? await r.json() : null; } catch { return null; }
+}
+const chaveVersao = (v) => (v && v.data_extracao ? `${v.data_extracao}|${v.processado_em || ""}` : null);
+
 async function carregaPublicado(silencioso = false) {
   try {
     const [r1, r2] = await Promise.all([
-      fetch("data/dashboard.json", { cache: "no-store" }),
-      fetch("data/historico.json", { cache: "no-store" }),
+      fetch(`data/dashboard.json?t=${Date.now()}`, { cache: "no-store" }),
+      fetch(`data/historico.json?t=${Date.now()}`, { cache: "no-store" }),
     ]);
     if (!r1.ok) throw new Error("sem base publicada");
     S.offline = r1.headers.get("X-Cockpit-Offline") === "1";
@@ -213,6 +221,7 @@ async function carregaPublicado(silencioso = false) {
     const dash = await r1.json();
     S.historico = r2.ok ? await r2.json() : [];
     S.publicadoExtracao = dash.meta.data_extracao;
+    S.versaoVista = chaveVersao(dash.meta);
     if (silencioso) return dash;
     S.origem = "publicado"; S.local = null; S.cubLocal = null; S.sapLocal = [];
     S.cub = await buscaCubagem();
@@ -248,6 +257,9 @@ function atualizaFrescor() {
   const ult = S.historico.length ? S.historico[S.historico.length - 1] : null;
   const por = S.origem === "publicado" && ult && ult.data_extracao === S.dash.meta.data_extracao ? ` · enviada por ${ult.enviado_por}` : "";
   $("#frescor-detalhe").textContent = `Extraída do WMS em ${fmtDataHora(S.dash.meta.data_extracao)}${por}`;
+  const pb = S.dash.meta.periodo_base;
+  const base = `${fmt(S.dash.qualidade.linhas_lidas)} linhas${pb ? ` · período ${fmtDia(pb.inicio)}–${fmtDia(pb.fim)}` : ""}`;
+  $("#frescor-base").textContent = base;
   $("#frescor-regra").textContent = `Processada em ${fmtDataHora(S.dash.meta.processado_em)}. Verde até ${lim.verde_ate}h, amarelo até ${lim.amarelo_ate}h, vermelho acima disso.`;
   $("#frescor-pop").dataset.nivel = nivel;
   document.title = `${nivel === "ok" ? "🟢" : nivel === "atencao" ? "🟡" : "🔴"} Cockpit Logístico · ${fmtDataHora(S.dash.meta.data_extracao)}`;
@@ -2145,7 +2157,6 @@ function renderRegrasBases() {
   // ---- WMS
   const pzs = r.prazos_faturamento_horas || {}, ref = r.data_referencia_por_canal || {};
   const stLinhas = Object.entries(r.status_cockpit || {}).map(([c, l]) => [esc(c), tags(l)]);
-  const san = r.sanidade_base || {};
   const wms = `
     <h3>Centro, depósito e tipo</h3>
     <p>Da coluna <b>Classificação Tipo Pedido</b> saem três campos: <code>B124_B137 - REJEIT. PROD.CAC</code> → centro <b>B124</b>, depósito <b>B137</b>, tipo <b>REJEIT. PROD.CAC</b>. Sem esse padrão o pedido fica <i>sem classificação</i>.</p>
@@ -2173,8 +2184,6 @@ function renderRegrasBases() {
     <h3>Data de referência e prazos por canal</h3>
     ${tabela(["Canal", "Data de referência", "Prazo até faturar", "Em risco a partir de", "Sem data (caiu para padrão)"], ordem.map((c) => [nc(c), esc(ref[c] || r.data_referencia_padrao), pzs[c] != null ? `${fmt(pzs[c])} h` : "–", pzs[c] != null ? `${fmt(pzs[c] * (r.prazo_risco_pct ?? 0.75))} h (${fmtPct(r.prazo_risco_pct)})` : "–", fmt((q.data_referencia_fallback || {})[c] || 0)]), [2, 3, 4])}
     <p class="nota">Emitido em não tem hora: conta a partir de 00:00 do dia. Vazio cai para <b>${esc(r.data_referencia_padrao)}</b>. % faturado no prazo em ${fmt(comp)} dias.</p>
-    <h3>Sanidade da base</h3>
-    <p>${san.ativa === false ? "Desligada." : `Uma base com menos de <b>${fmtPct(san.minimo_pct_linhas_anterior)}</b> das linhas da base anterior é tratada como parcial: vai para o histórico, mas o painel publicado continua com a anterior.`}</p>
     <h3>Anonimização (repositório público)</h3>
     <p>Só estas colunas são guardadas e publicadas: ${tags(r.colunas_publicadas_base)}. Qualquer outra coluna é descartada. O <b>Destinatário</b> vira <b>${esc(r.marcador_cliente || "(CLIENTE)")}</b> (exceto destinatário interno de transferência) e sai da base tratada publicada.</p>`;
 
@@ -2257,18 +2266,15 @@ function render() {
   avisosPipeline();
   $("#rodape").innerHTML = `Base: ${esc(S.dash.meta.arquivo)} · período (data de referência) ${fmtDataHora(S.dash.meta.periodo_base.inicio)} a ${fmtDataHora(S.dash.meta.periodo_base.fim)} · ${fmt(S.dash.qualidade.linhas_tratadas)} pedidos tratados · regras ${S.dash.meta.versao_regras} · pipeline v${S.dash.meta.versao_pipeline}`;
 }
-// Avisos do pipeline gravados em meta do painel publicado: base parcial recebida (a anterior foi mantida) e arquivos rejeitados
+// Avisos do pipeline gravados em meta do painel publicado: arquivos rejeitados
 function avisosPipeline() {
   const m = (S.origem === "publicado" && S.dash && S.dash.meta) || {};
   const partes = [];
-  const bp = m.base_parcial;
-  if (bp) partes.push(`Base parcial recebida às ${String(bp.recebida_em || "").slice(11, 16)} (${fmt(bp.linhas)} linhas) — mantida a base anterior`);
   const rej = m.rejeitados || [];
   if (rej.length) partes.push(`${fmt(rej.length)} arquivo${rej.length > 1 ? "s" : ""} rejeitado${rej.length > 1 ? "s" : ""}: ${rej[rej.length - 1].motivo || "motivo não informado"}`);
   const f = $("#faixa-pipeline");
   f.hidden = !partes.length;
   $("#faixa-pipeline-texto").textContent = partes.join(" · ");
-  f.title = bp ? String(bp.motivo || "") : "";
 }
 let tResize;
 addEventListener("resize", () => { clearTimeout(tResize); tResize = setTimeout(render, 150); });
@@ -2311,7 +2317,7 @@ $("#btn-baixar").onclick = async () => {
   if (!S.dash) return;
   const nome = `base_tratada_${T.hoje}_${pad(T.horaRef)}h.csv`;
   if (S.origem === "local") return baixa(new Blob([S.local.csv], { type: "text/csv;charset=utf-8" }), nome);
-  const r = await fetch("data/base_tratada.csv.gz", { cache: "no-store" });
+  const r = await fetch(`data/base_tratada.csv.gz?t=${Date.now()}`, { cache: "no-store" });
   if (!r.ok) return toast("Base tratada não encontrada no servidor.");
   let blob = await r.blob();
   try { blob = await new Response(blob.stream().pipeThrough(new DecompressionStream("gzip"))).blob(); }
@@ -2547,11 +2553,12 @@ $("#form-publicar").addEventListener("submit", async (e) => {
     }
     const lista = envios();
     const extMain = S.origem === "local" ? S.dash.meta.data_extracao : null;
+    const principal = extMain ? { nome: semGz(S.local.nomeAnon), desde: Date.now() } : null;
     const extCub = S.cubLocal && S.cub ? S.cub.meta.data_extracao : null;
     for (const x of lista) await enviaAoGitHub(repo, token, x);   // base crua com os dados pessoais esvaziados (repositório público)
     $("#dlg-publicar").close();
     avisoPublicacao("ok", "Publicado para todos ✓ — o painel do time atualiza em ~2 min");
-    aguardaPublicacao(repo, extMain, extCub, S.sapLocal.map((x) => x.nomeEnvio));
+    aguardaPublicacao(repo, extMain, extCub, S.sapLocal.map((x) => x.nomeEnvio), principal);
   } catch (err) {
     $("#pub-erro").textContent = err.message; $("#pub-erro").hidden = false;
   } finally { btn.disabled = false; btn.textContent = "Enviar base"; }
@@ -2576,7 +2583,8 @@ $("#faixa-publicado-fechar").onclick = () => { $("#faixa-publicado").hidden = tr
 // confere a cada 30 s (até 5 min) se o data/*.json publicado já traz o que foi enviado (leitura do site, sem token)
 const PUB_INTERVALO_MS = 30000, PUB_MAX_TENTATIVAS = 10;
 let tPub = null;
-function aguardaPublicacao(repo, extMain, extCub, sapNomes = []) {
+const semGz = (n) => nomeSeguro(n || "").replace(/\.gz$/i, "");
+function aguardaPublicacao(repo, extMain, extCub, sapNomes = [], principal = null) {
   clearInterval(tPub);
   let n = 0;
   tPub = setInterval(async () => {
@@ -2585,25 +2593,54 @@ function aguardaPublicacao(repo, extMain, extCub, sapNomes = []) {
       return avisoPublicacao("aviso", "Enviado, mas o painel do time ainda não mostrou a base nova. Confira o andamento no GitHub (aba Actions).",
         { rot: "Abrir Actions", fn: () => window.open(`https://github.com/${repo}/actions`, "_blank", "noopener") });
     }
-    const d = extMain ? await carregaPublicado(true) : null;
+    const v = extMain ? await buscaVersao() : null;
     const c = extCub ? await buscaCubagem() : null;
     const s = sapNomes.length ? await buscaSap() : null;
     const sapOk = !sapNomes.length || (s && sapNomes.map(nomeSeguro).every((nm) => [s.meta.zsd042 && s.meta.zsd042.arquivo, s.meta.vl06o && s.meta.vl06o.arquivo].includes(nm)));
-    if ((!extMain || (d && d.meta.data_extracao >= extMain)) && (!extCub || (c && c.meta.data_extracao >= extCub)) && sapOk) {
+    // base principal publicada: o versao.json traz o arquivo enviado OU um processamento posterior ao envio
+    const mainOk = !extMain || (v && principal && (semGz(v.arquivo) === principal.nome || (dtBR(v.processado_em) || 0) > principal.desde));
+    if (mainOk && (!extCub || (c && c.meta.data_extracao >= extCub)) && sapOk) {
       clearInterval(tPub);
       avisoPublicacao("ok", "Painel do time atualizado ✓", { rot: "Ver versão publicada", fn: () => { $("#faixa-publicado").hidden = true; carregaPublicado(); } });
     }
   }, PUB_INTERVALO_MS);
 }
 
-// verifica a cada 3 min se há base nova publicada
-setInterval(async () => {
-  if (S.origem !== "publicado") return;
-  const d = await carregaPublicado(true);
-  if (d && S.dash && d.meta.data_extracao > S.dash.meta.data_extracao)
-    toast(`Nova base disponível (${fmtDataHora(d.meta.data_extracao)}).`, { rot: "Atualizar", fn: () => carregaPublicado() });
-  else { atualizaCubPublicada(); atualizaSapPublicada(); }
-}, 180000);
+// Detecção de base nova: confere data/versao.json (furando o cache do CDN) a cada 60 s com a aba visível e ao voltar
+// para a aba. Base nova com o painel publicado na tela: recarrega no lugar. Com importação local ainda não
+// publicada: nunca troca por cima, só avisa com o botão "Atualizar".
+const VERSAO_INTERVALO_MS = 60000, CUB_SAP_INTERVALO_MS = 180000;
+let checandoVersao = false, cubSapEm = 0;
+async function checaVersao() {
+  if (checandoVersao || document.hidden) return;
+  checandoVersao = true;
+  try {
+    const v = await buscaVersao();
+    const k = chaveVersao(v);
+    if (!k) return;
+    if (S.versaoVista == null) { S.versaoVista = k; return; }               // ainda sem base carregada
+    if (k === S.versaoVista) {
+      if (S.origem === "publicado" && Date.now() - cubSapEm > CUB_SAP_INTERVALO_MS) { cubSapEm = Date.now(); atualizaCubPublicada(); atualizaSapPublicada(); }
+      return;
+    }
+    if (S.origem === "publicado") {
+      const d = await carregaPublicado(true);                               // silencioso: falha de rede não esvazia a tela
+      if (!d) return;
+      if (!S.cubLocal) S.cub = await buscaCubagem();
+      if (!S.sapLocal.length) S.sap = await buscaSap();
+      prepara(d); render();
+      toast(`Painel atualizado: base de ${fmtDataHora(d.meta.data_extracao)}.`);
+    } else {
+      S.versaoVista = k;
+      const local = S.origem === "local" || !!S.cubLocal || S.sapLocal.length > 0;
+      toast(`Nova base publicada (${fmtDataHora(v.data_extracao)}).`, { rot: "Atualizar", fn: () => {
+        if (local && !confirm("Há uma base importada que ainda não foi publicada. Atualizar vai descartá-la. Atualizar mesmo assim?")) return;
+        carregaPublicado();
+      } });
+    }
+  } finally { checandoVersao = false; }
+}
+setInterval(checaVersao, VERSAO_INTERVALO_MS);
 setInterval(atualizaFrescor, 30000);
 
 // ============================================================ Scripts SAP (download manual das extrações)
@@ -2659,15 +2696,11 @@ $("#btn-mais").onclick = (e) => {
 $$("#mais-menu [data-alvo]").forEach((b) => (b.onclick = () => { fechaMais(); document.getElementById(b.dataset.alvo).click(); }));
 document.addEventListener("click", (e) => { if (!e.target.closest("#mais")) fechaMais(); });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("#mais-menu").hidden) { fechaMais(); $("#btn-mais").focus(); } });
-// voltar ao app depois de um tempo busca a base mais nova
-let saiuEm = 0;
-document.addEventListener("visibilitychange", async () => {
-  if (document.hidden) { saiuEm = Date.now(); return; }
-  if (S.origem === "publicado" && Date.now() - saiuEm > 60000) {
-    const d = await carregaPublicado(true);
-    if (d && S.dash && d.meta.data_extracao !== S.dash.meta.data_extracao) { if (!S.cubLocal) S.cub = await buscaCubagem(); if (!S.sapLocal.length) S.sap = await buscaSap(); prepara(d); render(); toast(`Painel atualizado: base de ${fmtDataHora(d.meta.data_extracao)}.`); }
-    else { atualizaFrescor(); atualizaCubPublicada(); atualizaSapPublicada(); }
-  }
+// voltar ao app confere na hora se há base nova
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) return;
+  checaVersao();
+  if (S.origem === "publicado") atualizaFrescor();
 });
 addEventListener("online", () => carregaPublicado(true).then((d) => { if (d && S.origem === "publicado") { prepara(d); render(); } }));
 addEventListener("offline", () => { $("#faixa-offline").hidden = false; });

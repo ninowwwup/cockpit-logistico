@@ -37,17 +37,25 @@ self.addEventListener("message", (e) => {
   if (e.data === "atualizar") self.skipWaiting();
 });
 
+// chave do cache sem a query: data/x.json?t=123 e data/x.json são o mesmo recurso (o ?t= só fura o CDN)
+function semQuery(req) {
+  const u = new URL(req.url);
+  u.search = "";
+  return u.toString();
+}
+
 async function redePrimeiro(req, cacheNome, timeoutMs) {
+  const chave = semQuery(req);
   const cache = await caches.open(cacheNome);
   try {
     const ctrl = new AbortController();
     const t = setTimeout(() => ctrl.abort(), timeoutMs);
     const r = await fetch(req, { signal: ctrl.signal, cache: "no-store" });
     clearTimeout(t);
-    if (r.ok) cache.put(req, r.clone());
+    if (r.ok) cache.put(chave, r.clone());
     return r;
   } catch (err) {
-    const salvo = await cache.match(req, { ignoreSearch: true });
+    const salvo = await cache.match(chave);
     if (!salvo) throw err;
     // marca a resposta para o app mostrar o aviso "sem conexão"
     const h = new Headers(salvo.headers);

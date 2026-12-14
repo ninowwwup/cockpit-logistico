@@ -118,3 +118,16 @@ def test_aguardar_publicacao_compara_com_o_nome_saneado_do_envio():
     js = (SITE / "assets" / "app.js").read_text("utf-8")
     assert "sapNomes.map(nomeSeguro)" in js and "nomeSeguro(nome)" in js
     assert "lsDel(\"cockpit-token\")" not in js                               # o diálogo SAP não apaga o token da equipe
+
+
+def test_fetch_de_dados_fura_o_cache_do_cdn_e_sw_guarda_sem_query():
+    import re
+    for arq in ("app.js", "worker.js"):
+        js = (SITE / "assets" / arq).read_text("utf-8")
+        for m in re.finditer(r'fetch\((\S*data/[^,]*),', js):
+            assert "?t=${Date.now()}" in m.group(1), f"{arq}: {m.group(1)}"
+    app = (SITE / "assets" / "app.js").read_text("utf-8")
+    assert "data/versao.json?t=" in app and "setInterval(checaVersao, VERSAO_INTERVALO_MS)" in app
+    assert "base_parcial" not in app and "sanidade_base" not in app
+    sw = (SITE / "sw.js").read_text("utf-8")
+    assert "cache.put(chave," in sw and "cache.match(chave)" in sw
