@@ -2,3 +2,9 @@
 __pycache__/
 *.pyc
 .pytest_cache/
+
+# Dados gerados pelo pipeline: vivem no branch `dados` (um commit órfão por execução da Action), não em main
+cockpit-logistico/data/historico*/
+cockpit-logistico/data/publicado/
+cockpit-logistico/data/rejeitados/
+cockpit-logistico/data/entrada/

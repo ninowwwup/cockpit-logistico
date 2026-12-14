@@ -5,11 +5,12 @@ name: Processar base e publicar painel
 # arquivo por cockpit-logistico/setup/gerar_publicar.py e conferido por teste. Edite só este.
 on:
   push:
-    branches: [main]
-    # Só mexer em data/entrada (bases do WMS e do SAP, ZSD042 e VL06O) dispara o processamento.
+    # main: código, regras e o workflow. dados: só o upload de uma base (cockpit-logistico/data/entrada, feito pelo
+    # painel com o token da equipe). O push do próprio workflow no branch dados usa o GITHUB_TOKEN e não dispara
+    # outra execução.
+    branches: [main, dados]
     paths:
-      - "data/entrada/**"
-      - "cockpit-logistico/data/entrada/**"   # [monorepo]
+      - "cockpit-logistico/data/entrada/**"
       - "cockpit-logistico/site/**"
       - "cockpit-logistico/pipeline/**"
       - "cockpit-logistico/config/**"
@@ -57,64 +58,76 @@ jobs:
       - name: Testes
         run: python -m pytest -q
 
-      - name: Trazer bases enviadas pelo painel (data/entrada na raiz)   # [monorepo]
-        working-directory: .   # [monorepo]
-        run: |   # [monorepo]
-          mkdir -p cockpit-logistico/data/entrada   # [monorepo]
-          if ls data/entrada/* >/dev/null 2>&1; then   # [monorepo]
-            for f in data/entrada/*; do git mv "$f" cockpit-logistico/data/entrada/; done   # [monorepo]
-          fi   # [monorepo]
-
-      # Aceita o Acompanhamento Geral, a cubagem (coluna 'Cubagem (m³)') e as bases do SAP (ZSD042 e VL06O, .csv
-      # ou .xlsx), todas reconhecidas pelas colunas. Chegando só uma, o cruzamento é refeito com a última das outras.
-      # Reprocessa todo o histórico quando versao_regras, regras.json ou pipeline/*.py mudaram em relação ao que o
-      # painel publicado registrou (meta.hash_pipeline) -- não depende do diff do último commit.
-      # Arquivo ruim vai para data/rejeitados/log.json (só nome e motivo) e não impede o resto.
+      # Os dados gerados (histórico, publicado, rejeitados) vivem no branch `dados`, que cada execução SUBSTITUI por um
+      # único commit órfão: o repositório não cresce a cada base. main fica só com o código.
+      # 1) traz cockpit-logistico/data da ponta de `dados` (se o branch ainda não existe, começa do que há em main);
+      # 2) processa: aceita o Acompanhamento Geral, a cubagem (coluna 'Cubagem (m³)') e as bases do SAP (ZSD042 e
+      #    VL06O, .csv ou .xlsx), reconhecidas pelas colunas; chegando só uma, o cruzamento é refeito com a última das
+      #    outras. Reprocessa todo o histórico retido quando versao_regras, regras.json ou pipeline/*.py mudaram em
+      #    relação ao painel publicado (meta.hash_pipeline). Arquivo ruim vai para data/rejeitados/log.json (só nome
+      #    e motivo). Aplica a retenção (regras.json › retencao_historico) e apaga a entrada processada;
+      # 3) publica `dados` = cockpit-logistico/data sem entrada/, num commit órfão, com --force-with-lease sobre o
+      #    SHA lido em 1. Recusado (alguém enviou uma base nesse meio tempo): busca de novo, refaz e tenta outra vez.
       - name: "Tratar base(s) nova(s) e publicar: Acompanhamento Geral, cubagem e/ou SAP (ZSD042, VL06O)"
         env:
           REPROCESSAR: ${{ inputs.reprocessar }}
         run: |
           set -u
+          git config user.name "cockpit-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          TOPO=$(git rev-parse --show-toplevel)
+          INDICE="$RUNNER_TEMP/indice-dados"
+
+          trazer_dados() {
+            BASE_SHA=""
+            if git ls-remote --exit-code --heads origin dados >/dev/null; then
+              git fetch --no-tags --depth=1 origin +refs/heads/dados:refs/remotes/origin/dados
+              BASE_SHA=$(git rev-parse refs/remotes/origin/dados)
+              rm -rf "$TOPO/cockpit-logistico/data"
+              if git cat-file -e "$BASE_SHA:cockpit-logistico/data" 2>/dev/null; then
+                git -C "$TOPO" archive "$BASE_SHA" cockpit-logistico/data | tar -x -C "$TOPO"
+              fi
+            else
+              echo "Branch dados ainda não existe: começando do que há em main."
+            fi
+            mkdir -p "$TOPO/cockpit-logistico/data"
+          }
+
           processar() {
             ARGS="--build-site _site --reprocessar-se-mudou"
             if [ "${REPROCESSAR:-}" = "true" ]; then ARGS="$ARGS --reprocessar-tudo"; fi
             python pipeline/processar.py $ARGS
           }
-          processar
 
-          git config user.name "cockpit-bot"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A data
-          git add -A ../data 2>/dev/null || true   # [monorepo]
-          if git diff --cached --quiet; then
-            echo "Nada novo para guardar."
-            exit 0
-          fi
-          git commit -m "Base processada em $(TZ=America/Sao_Paulo date '+%d/%m %H:%M') por ${GITHUB_ACTOR}"
+          # Árvore do commit de `dados`, montada num índice temporário (o índice de main fica intacto): os dados sem
+          # entrada/ e uma cópia de .github/workflows -- o GitHub lê o workflow do próprio commit enviado, então sem
+          # ela o upload do painel no branch dados não dispararia nada.
+          arvore_dados() {
+            rm -f "$INDICE"
+            GIT_INDEX_FILE="$INDICE" git -C "$TOPO" add -f -- .github/workflows cockpit-logistico/data ':(exclude)cockpit-logistico/data/entrada'
+            GIT_INDEX_FILE="$INDICE" git -C "$TOPO" write-tree
+          }
 
-          # push com até 3 tentativas: se main andou (upload pelo painel), busca e reaplica;
-          # se o rebase conflitar nos arquivos gerados (data/publicado, índice do histórico), descarta o commit local
-          # e REPROCESSA em cima da ponta nova (a entrada ainda está lá), depois tenta de novo.
           for tentativa in 1 2 3; do
-            if git push origin HEAD:main; then
+            trazer_dados
+            processar
+            if [ -z "$(find "$TOPO/cockpit-logistico/data" -type f -not -path '*/entrada/*' -print -quit)" ]; then
+              echo "::error::Nada em cockpit-logistico/data depois de processar: não substituo o branch dados por um vazio."
+              exit 1
+            fi
+            ARVORE=$(arvore_dados)
+            if [ -n "$BASE_SHA" ] && [ "$ARVORE" = "$(git rev-parse "$BASE_SHA^{tree}")" ]; then
+              echo "Nada novo para guardar."
               exit 0
             fi
-            echo "push recusado (tentativa $tentativa/3): atualizando em cima de main"
-            git fetch --depth=50 origin main
-            if ! git rebase origin/main; then
-              git rebase --abort || true
-              git reset --hard origin/main
-              processar
-              git add -A data
-              git add -A ../data 2>/dev/null || true   # [monorepo]
-              if git diff --cached --quiet; then
-                echo "Nada a guardar depois de reprocessar."
-                exit 0
-              fi
-              git commit -m "Base processada em $(TZ=America/Sao_Paulo date '+%d/%m %H:%M') por ${GITHUB_ACTOR}"
+            COMMIT=$(git commit-tree "$ARVORE" -m "Base processada em $(TZ=America/Sao_Paulo date '+%d/%m %H:%M') por ${GITHUB_ACTOR}")
+            # lease vazio (dados:) = o branch não pode ter sido criado por outra pessoa nesse meio tempo
+            if git push --force-with-lease=dados:$BASE_SHA origin "$COMMIT:refs/heads/dados"; then
+              exit 0
             fi
+            echo "push recusado (tentativa $tentativa/3): o branch dados andou (base enviada pelo painel?); refazendo em cima dele"
           done
-          echo "::error::Não consegui enviar o resultado para main depois de 3 tentativas."
+          echo "::error::Não consegui gravar o resultado no branch dados depois de 3 tentativas."
           exit 1
 
       - uses: actions/configure-pages@v5
