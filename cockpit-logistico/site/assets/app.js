@@ -221,8 +221,8 @@ async function carregaPublicado(silencioso = false) {
     const dash = await r1.json();
     S.historico = r2.ok ? await r2.json() : [];
     S.publicadoExtracao = dash.meta.data_extracao;
+    if (silencioso) return dash;                // quem aplica a base silenciosa é quem registra a versão vista
     S.versaoVista = chaveVersao(dash.meta);
-    if (silencioso) return dash;
     S.origem = "publicado"; S.local = null; S.cubLocal = null; S.sapLocal = [];
     S.cub = await buscaCubagem();
     S.sap = await buscaSap();
@@ -2618,7 +2618,8 @@ async function checaVersao() {
     const v = await buscaVersao();
     const k = chaveVersao(v);
     if (!k) return;
-    if (S.versaoVista == null) { S.versaoVista = k; return; }               // ainda sem base carregada
+    if (!S.dash && S.origem !== "local") { await carregaPublicado(); return; }   // primeira carga falhou: tenta de novo
+    if (S.versaoVista == null) { S.versaoVista = k; return; }
     if (k === S.versaoVista) {
       if (S.origem === "publicado" && Date.now() - cubSapEm > CUB_SAP_INTERVALO_MS) { cubSapEm = Date.now(); atualizaCubPublicada(); atualizaSapPublicada(); }
       return;
@@ -2628,6 +2629,7 @@ async function checaVersao() {
       if (!d) return;
       if (!S.cubLocal) S.cub = await buscaCubagem();
       if (!S.sapLocal.length) S.sap = await buscaSap();
+      S.versaoVista = chaveVersao(d.meta);
       prepara(d); render();
       toast(`Painel atualizado: base de ${fmtDataHora(d.meta.data_extracao)}.`);
     } else {
@@ -2681,7 +2683,7 @@ document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("#fre
 $("#frescor-atualizar").onclick = async () => {
   const f = $("#frescor"); f.classList.add("girando");
   const d = await carregaPublicado(true);
-  if (d && S.origem === "publicado") { if (!S.cubLocal) S.cub = await buscaCubagem(); if (!S.sapLocal.length) S.sap = await buscaSap(); prepara(d); render(); }
+  if (d && S.origem === "publicado") { if (!S.cubLocal) S.cub = await buscaCubagem(); if (!S.sapLocal.length) S.sap = await buscaSap(); S.versaoVista = chaveVersao(d.meta); prepara(d); render(); }
   setTimeout(() => f.classList.remove("girando"), 400);
   toast(d ? `Base de ${fmtDataHora(d.meta.data_extracao)} carregada${S.offline ? " (sem conexão)" : ""}.` : "Não foi possível buscar a base agora.");
 };
@@ -2702,7 +2704,7 @@ document.addEventListener("visibilitychange", () => {
   checaVersao();
   if (S.origem === "publicado") atualizaFrescor();
 });
-addEventListener("online", () => carregaPublicado(true).then((d) => { if (d && S.origem === "publicado") { prepara(d); render(); } }));
+addEventListener("online", () => carregaPublicado(true).then((d) => { if (d && S.origem === "publicado") { S.versaoVista = chaveVersao(d.meta); prepara(d); render(); } }));
 addEventListener("offline", () => { $("#faixa-offline").hidden = false; });
 
 // instalação (Android / Chrome / Edge)

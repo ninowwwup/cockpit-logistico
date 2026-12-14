@@ -141,7 +141,7 @@ def escrever_versao(dados: Path) -> dict:
     dash = json.loads(arq.read_text("utf-8"))
     m = dash["meta"]
     per = m.get("periodo_base") or {}
-    versao = {"processado_em": m["processado_em"], "data_extracao": m["data_extracao"], "arquivo": m["arquivo"],
+    versao = {"processado_em": m.get("processado_em"), "data_extracao": m["data_extracao"], "arquivo": m.get("arquivo"),
               "linhas": int(dash["qualidade"]["linhas_lidas"]),
               "periodo": {"inicio": per.get("inicio"), "fim": per.get("fim")}}
     salvar_json(versao, dados / "publicado" / "versao.json")
