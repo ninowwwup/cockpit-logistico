@@ -9,7 +9,7 @@ Painel gerencial publicado no GitHub Pages. A cada nova exportação do Senior W
 | Jeito | Quando usar |
 |---|---|
 | **1. Pela própria página** → *Importar base* (menu com uma opção por base: *Acompanhamento Geral (WMS)*, *Cubagem (WMS)*, *ZSD042 (SAP)* e *VL06O (SAP)*) | Ver na hora. Cada opção abre o seletor só com os formatos daquela base (`.csv`, `.xlsx` original do SAP ou `.gz`) e **confere pelas colunas** se o arquivo é mesmo aquela base; se for outra, avisa qual botão usar e não importa. Arrastar o arquivo para a página também funciona: o painel detecta o tipo e pede confirmação. Cada opção mostra quando a base foi extraída pela última vez. O tratamento roda no navegador, com o mesmo código Python. Depois, **Publicar para o time** envia a base ao GitHub (precisa de token, ver abaixo). |
-| **2. Pelo site do GitHub** → pasta `data/entrada/` → *Add file › Upload files* | Só com arquivo **já sem a coluna Destinatário** (repositório público: tudo que entra fica no histórico do git). Prefira o jeito 1, que remove os nomes automaticamente. |
+| **2. Pelo site do GitHub** → branch **`dados`**, pasta `cockpit-logistico/data/entrada/` → *Add file › Upload files* | Só com arquivo **já sem a coluna Destinatário** (repositório público). Prefira o jeito 1, que remove os nomes automaticamente. |
 | **3. Local** → `python pipeline/processar.py --arquivo Exportacao_x.csv --build-site _site` | Testes e desenvolvimento. |
 
 O topo da página mostra **há quanto tempo a base foi extraída do WMS** (o número no nome `Exportacao_<número>.csv` é o horário exato da extração):
@@ -111,6 +111,14 @@ Leitura da manhã em três blocos: **KPIs** que pedem ação (em operação, atr
 5. Deriva a coluna **Data referência** por canal (`data_referencia_por_canal`): **E-commerce = `Emitido em`** (só a data; idade e prazo contam de **00:00** daquele dia) · **Lojas e Garantia = `Cadastrada em`** (data e hora). Se um pedido de E-commerce vem sem `Emitido em`, usa `Cadastrada em`, e a quantidade aparece no painel de **Qualidade**. Ela é a data inicial de tudo: dinâmica *Acompanhamento Geral* (pedidos de venda por data de referência × status 1 a 5, sem expedidos e cancelados), idade/aging, prazo e % no prazo, lead time (*Referência → Onda*, *Total*), comparativo entre bases e a janela de cobertura do SAP (por canal). Os eventos *Cadastrados* (séries e ritmo por hora) seguem a hora real de `Cadastrada em`.
 
 Ao alterar as regras, o GitHub reprocessa sozinho a última base crua com as regras novas.
+
+## Onde ficam os dados
+- **`main` só tem código** (site, pipeline, regras, testes). Tudo que o pipeline gera — `data/historico*/`, `data/publicado/`, `data/rejeitados/` — vive no branch **`dados`**, que a Action **substitui por um único commit** a cada execução (sem histórico acumulado): o repositório não cresce a cada base. Em `main` essas pastas estão no `.gitignore`.
+- **Envio de base**: *Publicar para o time* grava a base (já sem dados pessoais) em `cockpit-logistico/data/entrada/` **no branch `dados`**; esse push dispara a Action. Push de código em `main` também dispara.
+- **A Action**: faz checkout de `main`, traz `cockpit-logistico/data` da ponta de `dados`, roda os testes, processa, aplica a retenção, publica o site e grava o novo `dados` com `git push --force-with-lease` sobre o commit que leu. Se alguém enviou outra base nesse meio tempo o push é recusado: a Action busca de novo, refaz e tenta outra vez (até 3×), então nenhum envio se perde. Sem o branch `dados` (primeira vez), começa do que houver em `main`.
+- **Configuração única no GitHub**: o commit de `dados` leva uma cópia de `.github/workflows/` (o GitHub lê o workflow do próprio commit enviado; sem ela o envio não dispararia nada), e o ambiente **github-pages** precisa aceitar o branch `dados` (*Settings › Environments › github-pages › Deployment branches*: `main` e `dados`), senão a execução disparada pelo envio processa mas não publica o site.
+- **Retenção automática** (`regras.json › retencao_historico`): as pastas completas das bases (crua, tratada, visões) ficam **7 dias** (`dias_bases_completas`); a linha de KPIs de cada base fica no índice `publicado/historico.json` (aba *Histórico*) por **90 dias** (`dias_indice_kpis`), mesmo depois que a pasta saiu. Vale igual para cubagem e SAP. A base publicada e a última de cada tipo (WMS, cubagem, ZSD042, VL06O) nunca são apagadas, para o cruzamento não sumir. *Reprocessar tudo* refaz só as bases retidas e mantém as linhas de KPIs das que já saíram.
+- **Rodar local com os dados**: `git fetch origin dados && git archive origin/dados cockpit-logistico/data | tar -x` (na raiz do repositório).
 
 ## O que fica guardado
 
