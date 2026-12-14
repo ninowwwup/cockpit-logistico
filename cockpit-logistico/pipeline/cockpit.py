@@ -1050,7 +1050,7 @@ def construir_dashboard(base: pd.DataFrame, qualidade: dict, data_ext: datetime,
                                          "faixas_aging_horas", "flag_atualizacao_horas",
                                          "dias_leadtime", "prazos_faturamento_horas", "prazo_risco_pct",
                                          "dias_sla", "data_referencia_por_canal", "data_referencia_padrao",
-                                         "sanidade_base", "sla_dias_cobertura") if k in regras}
+                                         "sla_dias_cobertura") if k in regras}
                   | {"colunas_publicadas_base": (regras.get("colunas_publicaveis") or {}).get("base"),
                      "marcador_cliente": (regras.get("privacidade") or {}).get("marcador_cliente"),
                      "destinatarios_internos": regras.get("destinatarios_internos")},

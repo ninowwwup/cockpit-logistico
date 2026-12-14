@@ -103,8 +103,7 @@ def registrar_rejeicao(dados: Path, nome: str, erro: BaseException):
 
 
 def aplicar_avisos(dados: Path):
-    """Grava no dashboard publicado (meta) o que o painel deve avisar: arquivos rejeitados nas últimas 24 h e
-    base parcial recebida depois da publicada. Idempotente."""
+    """Grava no dashboard publicado (meta) o que o painel deve avisar: arquivos rejeitados nas últimas 24 h. Idempotente."""
     arq = dados / "publicado" / "dashboard.json"
     if not arq.exists():
         return
@@ -124,46 +123,29 @@ def aplicar_avisos(dados: Path):
                    and (agora - datetime.fromisoformat(r["em"])).total_seconds() < AVISO_REJEITADO_HORAS * 3600]
         except Exception:
             rej = []
-    parcial = None
-    idx = dados / "publicado" / "historico.json"
-    if idx.exists():
-        try:
-            ult = max(json.loads(idx.read_text("utf-8")), key=lambda x: x["data_extracao"])
-            if ult.get("parcial") and ult["data_extracao"] > meta["data_extracao"]:
-                parcial = ult["parcial"]
-        except Exception:
-            parcial = None
-    novo = (rej or None, parcial)
-    if (meta.get("rejeitados"), meta.get("base_parcial")) == novo:
+    if meta.get("rejeitados") == (rej or None) and "base_parcial" not in meta:
         return
     meta.pop("rejeitados", None); meta.pop("base_parcial", None)
     if rej:
         meta["rejeitados"] = rej
-    if parcial:
-        meta["base_parcial"] = parcial
     salvar_json(dash, arq)
+    escrever_versao(dados)
 
 
-def avaliar_base_parcial(dash: dict, atual: dict | None, regras: dict) -> dict | None:
-    """Base principal PARCIAL (exportação interrompida/filtrada): bem menos linhas que a publicada, ou janela de
-    datas começando muito depois. Devolve {recebida_em, linhas, linhas_anterior, motivo, ...} ou None."""
-    cfg = regras.get("sanidade_base") or {}
-    if not cfg.get("ativa", True) or not atual:
-        return None
-    try:
-        n, n0 = int(dash["qualidade"]["linhas_lidas"]), int(atual["qualidade"]["linhas_lidas"])
-    except Exception:
-        return None
-    # Só a contagem de linhas: a janela de datas do WMS é móvel (anda todo dia), então comparar o início da janela
-    # com a base publicada marcava como parcial toda base de dias seguintes.
-    motivo = None
-    if n0 >= int(cfg.get("minimo_linhas_para_avaliar", 100)) and n < float(cfg.get("minimo_pct_linhas_anterior", 0.5)) * n0:
-        motivo = f"{n} linhas contra {n0} da base anterior"
-    if not motivo:
-        return None
-    return {"recebida_em": datetime.now(cockpit.TZ_BR).strftime("%Y-%m-%dT%H:%M:%S"), "linhas": n,
-            "linhas_anterior": n0, "motivo": motivo, "arquivo": dash["meta"].get("arquivo"),
-            "data_extracao": dash["meta"]["data_extracao"]}
+def escrever_versao(dados: Path) -> dict:
+    """Grava data/publicado/versao.json a partir do dashboard publicado: arquivo minúsculo que o painel consulta
+    (furando o cache do CDN) para saber se há base nova. Devolve o conteúdo, ou {} se não há dashboard publicado."""
+    arq = dados / "publicado" / "dashboard.json"
+    if not arq.exists():
+        return {}
+    dash = json.loads(arq.read_text("utf-8"))
+    m = dash["meta"]
+    per = m.get("periodo_base") or {}
+    versao = {"processado_em": m["processado_em"], "data_extracao": m["data_extracao"], "arquivo": m["arquivo"],
+              "linhas": int(dash["qualidade"]["linhas_lidas"]),
+              "periodo": {"inicio": per.get("inicio"), "fim": per.get("fim")}}
+    salvar_json(versao, dados / "publicado" / "versao.json")
+    return versao
 
 
 def resumo_snapshot(dash: dict) -> dict:
@@ -220,7 +202,7 @@ def base_anterior(dados: Path, ext) -> tuple:
     return df, datetime.fromisoformat(melhor[0])
 
 
-def processar_arquivo(caminho: Path, regras: dict, dados: Path, aceitar_parcial: bool = False) -> dict:
+def processar_arquivo(caminho: Path, regras: dict, dados: Path) -> dict:
     """Processa uma exportação do WMS. A cubagem (Acompanhamento Saída por Nota Fiscal) é reconhecida pela
     coluna 'Cubagem (m³)' e as bases do SAP (ZSD042, VL06O) pelas suas colunas, não pelo nome do arquivo;
     qualquer outra vai para o fluxo do Acompanhamento Geral."""
@@ -255,29 +237,26 @@ def processar_arquivo(caminho: Path, regras: dict, dados: Path, aceitar_parcial:
     # 3) Dashboard
     salvar_json(dash, pasta / "dashboard.json")
 
-    # 4) Publicado (apenas se for a extração mais recente e não for uma base parcial)
+    # 4) Publicado (apenas se for a extração mais recente; base menor/de outro período também vira o painel)
     pub = dados / "publicado"
     pub.mkdir(parents=True, exist_ok=True)
     atual = pub / "dashboard.json"
-    mais_recente, dash_atual = True, None
+    mais_recente = True
     if atual.exists():
         try:
-            dash_atual = json.loads(atual.read_text("utf-8"))
-            mais_recente = ext >= dash_atual["meta"]["data_extracao"]
+            mais_recente = ext >= json.loads(atual.read_text("utf-8"))["meta"]["data_extracao"]
         except Exception:
-            dash_atual = None
-    parcial = avaliar_base_parcial(dash, dash_atual, regras) if mais_recente and not aceitar_parcial else None
-    publicada = mais_recente and not parcial
+            pass
+    publicada = mais_recente
     if publicada:
         shutil.copy(pasta / "dashboard.json", atual)
         shutil.copy(pasta / "tratada.csv.gz", pub / "base_tratada.csv.gz")
+        escrever_versao(dados)
 
     # 5) Índice do histórico
     idx_path = pub / "historico.json"
     idx = json.loads(idx_path.read_text("utf-8")) if idx_path.exists() else []
     snap = resumo_snapshot(dash)
-    if parcial:
-        snap["parcial"] = parcial
     try:
         snap["pasta"] = pasta.resolve().relative_to(RAIZ).as_posix()
     except ValueError:
@@ -288,7 +267,7 @@ def processar_arquivo(caminho: Path, regras: dict, dados: Path, aceitar_parcial:
 
     q = dash["qualidade"]
     print(f"✔ {nome}: {q['linhas_lidas']} linhas lidas → {q['linhas_tratadas']} tratadas "
-          f"(extração {ext}{', publicada' if publicada else ', BASE PARCIAL: histórico apenas, mantida a anterior' if parcial else ', histórico apenas'})")
+          f"(extração {ext}{', publicada' if publicada else ', histórico apenas'})")
     return dash
 
 
@@ -525,7 +504,7 @@ def reprocessar_tudo(dados: Path, regras: dict, erros: list | None = None) -> in
     outras: vai para `erros` e para data/rejeitados/log.json."""
     brutas = sorted((dados / "historico").glob("*/*/bruta.*.gz"))
     pub = dados / "publicado"
-    for arq in ("dashboard.json", "historico.json", "base_tratada.csv.gz"):
+    for arq in ("dashboard.json", "historico.json", "base_tratada.csv.gz", "versao.json"):
         (pub / arq).unlink(missing_ok=True)
     _reprocessar_lote(brutas, processar_arquivo, dados, regras, erros)
     reprocessar_cubagem(dados, regras, erros)
@@ -590,8 +569,6 @@ def main():
     ap.add_argument("--reprocessar-se-mudou", action="store_true",
                     help="reprocessa todo o histórico se versao_regras ou o hash de pipeline/regras mudaram "
                          "em relação ao que o painel publicado registrou")
-    ap.add_argument("--aceitar-base-parcial", action="store_true",
-                    help="publica a base nova mesmo que pareça parcial (poucas linhas / janela mais curta)")
     a = ap.parse_args()
 
     regras = json.loads(Path(a.regras).read_text("utf-8"))
@@ -617,7 +594,7 @@ def main():
     erros = 0
     for arq in arquivos:
         try:
-            processar_arquivo(arq, regras, dados, aceitar_parcial=a.aceitar_base_parcial)
+            processar_arquivo(arq, regras, dados)
             if not a.arquivo and not a.manter_entrada:
                 arq.unlink()
         except Exception as e:  # noqa: BLE001

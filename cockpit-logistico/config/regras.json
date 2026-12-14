@@ -1,6 +1,6 @@
 {
   "_comentario": "Parâmetros de tratamento da base Senior WMS. Edite aqui para mudar regras sem mexer no código.",
-  "versao_regras": "2026-12-09",
+  "versao_regras": "2026-12-14",
 
   "transportadoras_excluidas": ["O PROPRIO"],
   "destinatarios_internos": ["SPRINGER CARRIER LTDA"],
@@ -95,12 +95,6 @@
     "cubagem": ["Pedido de Venda", "Nota Fiscal", "Carga", "Cubagem (m³)", "Transportadora", "Status da Nota Fiscal", "Cadastrada em"],
     "sap_zsd042": ["Remessa", "Tipo de Lista", "Data de criação", "Criado em", "Hora da criação", "Canal distribuição", "Qtd.remessa", "Tipo doc.vendas", "Nome.1", "Transportadora", "Incoterms", "Incoterm", "Escritório de vendas", "Centro", "Depósito", "Bloq.Fat.Fornecimento"],
     "sap_vl06o": ["Remessa", "St.mov.mercadorias", "Canal distribuição", "Qtd.remessa", "Centro", "Depósito", "Data SM"]
-  },
-
-  "sanidade_base": {
-    "_comentario": "Base principal PARCIAL (exportação interrompida ou com filtro errado) não substitui o painel publicado: fica no histórico e o painel avisa que manteve a base anterior. Parcial = menos de 'minimo_pct_linhas_anterior' das linhas da base anterior. A janela de datas não entra no critério porque o WMS exporta uma janela móvel.",
-    "ativa": true,
-    "minimo_pct_linhas_anterior": 0.5
   },
 
   "privacidade": {

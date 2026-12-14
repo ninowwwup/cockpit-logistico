@@ -1,4 +1,4 @@
-"""Pipeline: arquivo ruim não trava, base parcial não substitui o painel, reprocesso por hash, versão do site."""
+"""Pipeline: arquivo ruim não trava, base menor também publica, reprocesso por hash, versão do site."""
 import gzip
 import json
 import sys
@@ -64,58 +64,40 @@ def test_reprocessar_continua_se_uma_base_do_historico_falha(tmp_path, regras):
     assert json.loads((dados / "rejeitados" / "log.json").read_text("utf-8"))[0]["arquivo"].startswith("reprocessar_")
 
 
-def test_base_parcial_fica_no_historico_mas_nao_troca_o_painel(tmp_path, regras):
+def test_base_menor_publica(tmp_path, regras):
+    # Os times exportam períodos/filtros diferentes: base menor que a anterior vira o painel, sem aviso de parcial.
     dados = tmp_path / "data"
-    for nome, n in ((DIA1, 300), (DIA2, 40)):
+    for nome, n in ((DIA1, 200), (DIA2, 20)):
         arq = tmp_path / nome
         arq.write_bytes(_base(n))
         processar.processar_arquivo(arq, regras, dados)
-    assert _meta(dados)["data_extracao"].startswith("2026-11-30")             # continua a base anterior
-    assert len(list((dados / "historico").glob("*/*/dashboard.json"))) == 2   # a parcial foi guardada
+    meta = _meta(dados)
+    assert meta["arquivo"] == DIA2 and "base_parcial" not in meta
+    processar.aplicar_avisos(dados)
+    assert "base_parcial" not in _meta(dados)
     idx = json.loads((dados / "publicado" / "historico.json").read_text("utf-8"))
-    assert idx[-1]["parcial"]["linhas"] == 40 and idx[-1]["parcial"]["linhas_anterior"] == 300
-    processar.aplicar_avisos(dados)
-    bp = _meta(dados)["base_parcial"]
-    assert bp["linhas"] == 40 and "300" in bp["motivo"] and bp["recebida_em"]
+    assert all("parcial" not in s for s in idx)
 
 
-def test_base_parcial_pode_ser_aceita_e_base_normal_limpa_o_aviso(tmp_path, regras):
+def test_versao_json_escrito(tmp_path, regras):
     dados = tmp_path / "data"
-    a, b, c = tmp_path / DIA1, tmp_path / DIA2, tmp_path / "Exportacao_1796221921711.csv"
-    a.write_bytes(_base(300)); b.write_bytes(_base(40)); c.write_bytes(_base(290))
-    processar.processar_arquivo(a, regras, dados)
-    processar.processar_arquivo(b, regras, dados)
-    processar.aplicar_avisos(dados)
-    assert "base_parcial" in _meta(dados)
-    processar.processar_arquivo(c, regras, dados)                              # base normal depois: volta ao normal
-    processar.aplicar_avisos(dados)
-    assert "base_parcial" not in _meta(dados) and _meta(dados)["data_extracao"].startswith("2026-12-02")
-    d2 = tmp_path / "d2"
-    processar.processar_arquivo(a, regras, d2)
-    processar.processar_arquivo(b, regras, d2, aceitar_parcial=True)
-    assert _meta(d2)["data_extracao"].startswith("2026-12-01")
+    (tmp_path / DIA1).write_bytes(_base(30))
+    dash = processar.processar_arquivo(tmp_path / DIA1, regras, dados)
+    v = json.loads((dados / "publicado" / "versao.json").read_text("utf-8"))
+    assert set(v) == {"processado_em", "data_extracao", "arquivo", "linhas", "periodo"}
+    assert v["data_extracao"] == dash["meta"]["data_extracao"] == _meta(dados)["data_extracao"]
+    assert v["arquivo"] == DIA1 and v["linhas"] == dash["qualidade"]["linhas_lidas"] == 30
+    assert set(v["periodo"]) == {"inicio", "fim"} and v["periodo"]["inicio"] <= v["periodo"]["fim"]
+    assert v["processado_em"] == dash["meta"]["processado_em"]
+    assert processar.escrever_versao(dados) == v
 
 
-def test_janela_movel_do_wms_nao_e_base_parcial(tmp_path, regras):
-    # O WMS exporta uma janela que anda todo dia: a base de dias depois começa bem depois e é normal.
+def test_build_site_copia_versao(tmp_path, regras):
     dados = tmp_path / "data"
-    antiga = csv_bytes([linha(f"A{i}", cad="20/11/2026 08:00:00") for i in range(5)])
-    nova = csv_bytes([linha(f"B{i}", cad="01/12/2026 08:00:00") for i in range(5)])
-    (tmp_path / DIA1).write_bytes(antiga)
-    (tmp_path / DIA2).write_bytes(nova)
+    (tmp_path / DIA1).write_bytes(_base(5))
     processar.processar_arquivo(tmp_path / DIA1, regras, dados)
-    processar.processar_arquivo(tmp_path / DIA2, regras, dados)
-    assert _meta(dados)["data_extracao"].startswith("2026-12-01")
-    assert "parcial" not in json.loads((dados / "publicado" / "historico.json").read_text("utf-8"))[-1]
-
-
-def test_sanidade_pode_ser_desligada(tmp_path, regras):
-    regras = {**regras, "sanidade_base": {"ativa": False}}
-    dados = tmp_path / "data"
-    for nome, n in ((DIA1, 300), (DIA2, 40)):
-        (tmp_path / nome).write_bytes(_base(n))
-        processar.processar_arquivo(tmp_path / nome, regras, dados)
-    assert _meta(dados)["data_extracao"].startswith("2026-12-01")
+    processar.build_site(tmp_path / "s", dados)
+    assert json.loads((tmp_path / "s" / "data" / "versao.json").read_text("utf-8"))["arquivo"] == DIA1
 
 
 def test_reprocessar_so_quando_regras_ou_pipeline_mudaram(tmp_path, regras):
