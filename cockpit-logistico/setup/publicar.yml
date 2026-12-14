@@ -1,3 +1,4 @@
+# AVISO: variante sem suporte a envio de base pelo painel (o painel grava em cockpit-logistico/data/entrada do branch dados e o marcador em cockpit-logistico/data/fila de main, caminhos do monorepo). Só referência.
 name: Processar base e publicar painel
 
 # ATENÇÃO: setup/publicar.yml (variante para repositório só do projeto) é GERADO a partir deste

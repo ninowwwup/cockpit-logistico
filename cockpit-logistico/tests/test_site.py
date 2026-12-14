@@ -138,10 +138,26 @@ def test_envio_grava_bases_no_branch_dados_e_marcador_em_main():
     que dispara a Action no contexto de main. Corrida no sha (409/422) => busca de novo, até 3 vezes."""
     js = (SITE / "assets" / "app.js").read_text("utf-8")
     assert "cockpit-logistico/data/entrada/" in js and 'BRANCH_DADOS = "dados"' in js
-    assert "?ref=${BRANCH_DADOS}" in js and "branch: BRANCH_DADOS" in js
+    assert "?ref=${branch}" in js and "sha, branch })" in js                  # GET e PUT no mesmo branch (gravaNoGitHub)
+    assert "branch: BRANCH_DADOS" in js
     assert "cockpit-logistico/data/fila/ultimo_envio.json" in js
-    assert "?ref=${BRANCH_CODIGO}" in js and "branch: BRANCH_CODIGO" in js and 'BRANCH_CODIGO = "main"' in js
+    assert "branch: BRANCH_CODIGO" in js and 'BRANCH_CODIGO = "main"' in js
     assert "[409, 422].includes(" in js
     i_bases = js.index("for (const x of lista) await enviaAoGitHub(")
     i_marca = js.index("await marcaFila(", i_bases)
     assert i_marca > i_bases                                                   # marcador só depois de todas as bases
+
+
+def test_envio_repete_em_conflito_de_sha_e_avisa_branch_de_dados_ausente():
+    """Bases e marcador usam o mesmo laço GET-sha + PUT com nova tentativa em 409/422 (até 3x); 404 com token
+    válido = o branch `dados` ainda não existe (mensagem própria, não a de falta de escrita)."""
+    js = (SITE / "assets" / "app.js").read_text("utf-8")
+    ini = js.index("async function enviaAoGitHub(")
+    envia = js[ini:js.index("\n}\n", ini)]
+    ini = js.index("async function marcaFila(")
+    marca = js[ini:js.index("\n}\n", ini)]
+    assert "gravaNoGitHub(" in envia and "gravaNoGitHub(" in marca
+    assert "[409, 422].includes(" not in envia and "[409, 422].includes(" not in marca   # só no helper
+    assert js.count("[409, 422].includes(") == 1
+    assert "O branch de dados ainda não existe no repositório. Avise quem administra o Cockpit." in envia
+    assert "validaTokenRepo(" in envia

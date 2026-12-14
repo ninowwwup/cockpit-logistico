@@ -2526,37 +2526,37 @@ $("#pub-remover").onclick = () => {
 // dados gerados; main fica só com código). Depois de todas as bases, marcaFila grava um marcador em main, que dispara
 // a Action (só main pode publicar no ambiente github-pages); ela traz a entrada de `dados`, processa e publica.
 const BRANCH_DADOS = "dados", BRANCH_CODIGO = "main";
-async function enviaAoGitHub(repo, token, { bytes, nome, msg }) {
-  const gz = await new Response(new Blob([bytes]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer();
-  const b64 = b64DeBuffer(gz);
-  const caminho = `cockpit-logistico/data/entrada/${nomeSeguro(nome)}.gz`;
+// grava um arquivo pela API de conteúdo: busca o sha atual no branch e faz o PUT. Dois envios ao mesmo tempo
+// disputam o sha (409/422): busca de novo e tenta outra vez, até 3 vezes. Devolve a última resposta do PUT.
+async function gravaNoGitHub(repo, token, { caminho, branch, content, message }) {
   const api = `https://api.github.com/repos/${repo}/contents/${caminho}`;
   const h = ghH(token);
-  let sha;
-  const ex = await fetch(`${api}?ref=${BRANCH_DADOS}`, { headers: h, cache: "no-store" });
-  if (ex.ok) sha = (await ex.json()).sha;
-  const r = await fetch(api, { method: "PUT", headers: h, body: JSON.stringify({ message: msg, content: b64, sha, branch: BRANCH_DADOS }) });
+  let r;
+  for (let tentativa = 1; tentativa <= 3; tentativa++) {
+    let sha;
+    const ex = await fetch(`${api}?ref=${branch}`, { headers: h, cache: "no-store" });
+    if (ex.ok) sha = (await ex.json()).sha;
+    r = await fetch(api, { method: "PUT", headers: h, body: JSON.stringify({ message, content, sha, branch }) });
+    if (r.ok || ![409, 422].includes(r.status)) break;
+  }
+  return r;
+}
+async function enviaAoGitHub(repo, token, { bytes, nome, msg }) {
+  const gz = await new Response(new Blob([bytes]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer();
+  const r = await gravaNoGitHub(repo, token, { caminho: `cockpit-logistico/data/entrada/${nomeSeguro(nome)}.gz`,
+    branch: BRANCH_DADOS, content: b64DeBuffer(gz), message: msg });
   if (!r.ok) {
+    // 404 com token válido (lê o repositório e tem escrita) = o branch `dados` ainda não foi criado
+    if (r.status === 404 && await validaTokenRepo(repo, token)) throw new Error("O branch de dados ainda não existe no repositório. Avise quem administra o Cockpit.");
     const erro = r.status === 401 ? "Token inválido ou expirado." : r.status === 403 || r.status === 404 ? "O token não tem acesso de escrita a este repositório." : `GitHub respondeu ${r.status}.`;
     throw new Error(erro);
   }
 }
-// marcador minúsculo em main (cockpit-logistico/data/fila/ultimo_envio.json): o push dispara a Action. Dois envios
-// ao mesmo tempo disputam o sha do arquivo (409/422): busca o sha de novo e tenta outra vez, até 3 vezes.
+// marcador minúsculo em main (cockpit-logistico/data/fila/ultimo_envio.json): o push dispara a Action.
 async function marcaFila(repo, token, nomes) {
-  const api = `https://api.github.com/repos/${repo}/contents/cockpit-logistico/data/fila/ultimo_envio.json`;
-  const h = ghH(token);
   const corpo = JSON.stringify({ enviado_em: new Date().toISOString(), arquivos: nomes }, null, 1) + "\n";
-  const content = b64DeBuffer(new TextEncoder().encode(corpo).buffer);
-  let r;
-  for (let tentativa = 1; tentativa <= 3; tentativa++) {
-    let sha;
-    const ex = await fetch(`${api}?ref=${BRANCH_CODIGO}`, { headers: h, cache: "no-store" });
-    if (ex.ok) sha = (await ex.json()).sha;
-    r = await fetch(api, { method: "PUT", headers: h,
-      body: JSON.stringify({ message: `Envio de base: ${nomes.join(", ")}`, content, sha, branch: BRANCH_CODIGO }) });
-    if (r.ok || ![409, 422].includes(r.status)) break;
-  }
+  const r = await gravaNoGitHub(repo, token, { caminho: "cockpit-logistico/data/fila/ultimo_envio.json", branch: BRANCH_CODIGO,
+    content: b64DeBuffer(new TextEncoder().encode(corpo).buffer), message: `Envio de base: ${nomes.join(", ")}` });
   if (!r.ok) throw new Error(r.status === 401 ? "Token inválido ou expirado." : `Bases enviadas, mas o GitHub recusou o aviso de processamento (${r.status}). Tente publicar de novo.`);
 }
 $("#form-publicar").addEventListener("submit", async (e) => {

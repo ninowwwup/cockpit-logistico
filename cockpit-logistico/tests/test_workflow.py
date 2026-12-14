@@ -78,3 +78,8 @@ def test_monorepo_fallback_da_entrada_na_raiz():
     assert "data/entrada/**" in _on(yaml.safe_load(t))["push"]["paths"]
     assert "git rm" in t and "git push origin HEAD:main" in t and "for t in 1 2 3" in t
     assert "git push origin HEAD:main" not in _texto(SETUP)              # só no monorepo
+
+
+def test_variante_setup_avisa_que_nao_recebe_envio_do_painel():
+    primeira = _texto(SETUP).splitlines()[0]
+    assert primeira.startswith("#") and "sem suporte" in primeira and "painel" in primeira
