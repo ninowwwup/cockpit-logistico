@@ -2522,17 +2522,19 @@ $("#pub-remover").onclick = () => {
   if (!confirm("Remover a configuração deste notebook? Para publicar de novo será preciso abrir o link da equipe.")) return;
   removerToken(); atualizaPubConfig(); toast("Configuração removida deste notebook.");
 };
-// envia uma base crua (já sem dados pessoais) para data/entrada/ do repositório
+// envia uma base crua (já sem dados pessoais) para cockpit-logistico/data/entrada/ do branch `dados` (onde vivem os
+// dados gerados; main fica só com código). O push no branch `dados` dispara a Action, que processa e publica.
+const BRANCH_DADOS = "dados";
 async function enviaAoGitHub(repo, token, { bytes, nome, msg }) {
   const gz = await new Response(new Blob([bytes]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer();
   const b64 = b64DeBuffer(gz);
-  const caminho = `data/entrada/${nomeSeguro(nome)}.gz`;
+  const caminho = `cockpit-logistico/data/entrada/${nomeSeguro(nome)}.gz`;
   const api = `https://api.github.com/repos/${repo}/contents/${caminho}`;
   const h = ghH(token);
   let sha;
-  const ex = await fetch(api, { headers: h });
+  const ex = await fetch(`${api}?ref=${BRANCH_DADOS}`, { headers: h, cache: "no-store" });
   if (ex.ok) sha = (await ex.json()).sha;
-  const r = await fetch(api, { method: "PUT", headers: h, body: JSON.stringify({ message: msg, content: b64, sha }) });
+  const r = await fetch(api, { method: "PUT", headers: h, body: JSON.stringify({ message: msg, content: b64, sha, branch: BRANCH_DADOS }) });
   if (!r.ok) {
     const erro = r.status === 401 ? "Token inválido ou expirado." : r.status === 403 || r.status === 404 ? "O token não tem acesso de escrita a este repositório." : `GitHub respondeu ${r.status}.`;
     throw new Error(erro);
