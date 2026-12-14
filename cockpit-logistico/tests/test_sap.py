@@ -379,7 +379,8 @@ def test_workflow_processa_sap():
             continue
         wf = yaml.safe_load(caminho.read_text("utf-8"))
         paths = (wf.get("on") or wf.get(True))["push"]["paths"]
-        assert any(p.endswith("data/entrada/**") for p in paths)       # SAP_*.csv chega em data/entrada
+        # SAP_*.csv chega em data/entrada do branch `dados`; o marcador em data/fila (main) dispara o processamento
+        assert any(p.endswith("data/fila/**") for p in paths)
 
 
 def test_vl06o_xlsx_original_chega_ate_a_saida_de_mercadorias(regras):

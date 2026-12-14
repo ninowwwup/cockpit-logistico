@@ -46,12 +46,11 @@ def test_reprocesso_por_hash_e_dados_com_lease_e_tentativas(arq):
     # dados no branch `dados`: commit órfão (sem pai), push forçado só se ninguém mexeu desde a leitura
     assert "git commit-tree" in t and " -p " not in t.split("git commit-tree", 1)[1].splitlines()[0]
     assert '--force-with-lease=dados:$BASE_SHA' in t or '--force-with-lease=dados:${BASE_SHA}' in t
-    assert "refs/heads/dados" in t and "origin/main" not in t and "git push origin HEAD:main" not in t
+    assert "refs/heads/dados" in t
     assert "GIT_INDEX_FILE" in t                                         # índice temporário (não mexe no de main)
-    assert ":(exclude)" in t and "data/entrada" in t                     # entrada não vai para o branch dados
-    # o GitHub lê o workflow do commit enviado: sem a cópia em `dados`, o upload do painel não dispararia nada
     add = next(l for l in t.splitlines() if "GIT_INDEX_FILE" in l and " add " in l)
-    assert ".github/workflows" in add and "data" in add
+    assert ":(exclude)" in add and "data/entrada" in add and "data/fila" in add   # nem entrada nem marcador em dados
+    assert ".github" not in add                                          # dados não leva workflow: nada dispara lá
 
 
 def _on(wf):
@@ -59,15 +58,23 @@ def _on(wf):
 
 
 @pytest.mark.parametrize("arq", [WORKFLOW, SETUP])
-def test_gatilho_em_main_e_no_upload_do_branch_dados(arq):
+def test_gatilho_so_em_main_pelo_marcador_da_fila(arq):
+    """O ambiente github-pages só aceita main: toda execução roda no contexto de main. O painel grava as bases em
+    `dados` e depois um marcador em main (data/fila/ultimo_envio.json), que dispara a Action."""
     yaml = pytest.importorskip("yaml")
     on = _on(yaml.safe_load(_texto(arq)))
-    assert set(on["push"]["branches"]) == {"main", "dados"}
-    entrada = "cockpit-logistico/data/entrada/**" if arq == WORKFLOW else "data/entrada/**"
-    assert entrada in on["push"]["paths"]
+    assert on["push"]["branches"] == ["main"]
+    pre = "cockpit-logistico/" if arq == WORKFLOW else ""
+    assert f"{pre}data/fila/**" in on["push"]["paths"]
     assert "workflow_dispatch" in on
+    assert "data/fila" in _texto(arq).split("trazer_dados() {", 1)[1].split("}", 1)[0]   # marcador não é apagado
 
 
-def test_monorepo_nao_traz_mais_entrada_da_raiz():
+def test_monorepo_fallback_da_entrada_na_raiz():
+    """Transição: painel antigo em cache ainda grava em data/entrada/ (raiz) de main. A Action processa e tira os
+    arquivos de main num commit pequeno (push normal com nova tentativa)."""
+    yaml = pytest.importorskip("yaml")
     t = _texto(WORKFLOW)
-    assert "git mv" not in t and '"data/entrada/**"' not in t          # uploads vão direto para o branch dados
+    assert "data/entrada/**" in _on(yaml.safe_load(t))["push"]["paths"]
+    assert "git rm" in t and "git push origin HEAD:main" in t and "for t in 1 2 3" in t
+    assert "git push origin HEAD:main" not in _texto(SETUP)              # só no monorepo

@@ -131,3 +131,17 @@ def test_fetch_de_dados_fura_o_cache_do_cdn_e_sw_guarda_sem_query():
     assert "base_parcial" not in app and "sanidade_base" not in app
     sw = (SITE / "sw.js").read_text("utf-8")
     assert "cache.put(chave," in sw and "cache.match(chave)" in sw
+
+
+def test_envio_grava_bases_no_branch_dados_e_marcador_em_main():
+    """Bases vão para `dados`; depois UM PUT do marcador em main (só main pode publicar no ambiente github-pages),
+    que dispara a Action no contexto de main. Corrida no sha (409/422) => busca de novo, até 3 vezes."""
+    js = (SITE / "assets" / "app.js").read_text("utf-8")
+    assert "cockpit-logistico/data/entrada/" in js and 'BRANCH_DADOS = "dados"' in js
+    assert "?ref=${BRANCH_DADOS}" in js and "branch: BRANCH_DADOS" in js
+    assert "cockpit-logistico/data/fila/ultimo_envio.json" in js
+    assert "?ref=${BRANCH_CODIGO}" in js and "branch: BRANCH_CODIGO" in js and 'BRANCH_CODIGO = "main"' in js
+    assert "[409, 422].includes(" in js
+    i_bases = js.index("for (const x of lista) await enviaAoGitHub(")
+    i_marca = js.index("await marcaFila(", i_bases)
+    assert i_marca > i_bases                                                   # marcador só depois de todas as bases

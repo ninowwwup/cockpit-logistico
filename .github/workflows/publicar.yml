@@ -5,12 +5,13 @@ name: Processar base e publicar painel
 # arquivo por cockpit-logistico/setup/gerar_publicar.py e conferido por teste. Edite só este.
 on:
   push:
-    # main: código, regras e o workflow. dados: só o upload de uma base (cockpit-logistico/data/entrada, feito pelo
-    # painel com o token da equipe). O push do próprio workflow no branch dados usa o GITHUB_TOKEN e não dispara
-    # outra execução.
-    branches: [main, dados]
+    # Só main (o ambiente github-pages só aceita main). O painel grava as bases em cockpit-logistico/data/entrada/ do
+    # branch `dados` e, depois, o marcador cockpit-logistico/data/fila/ultimo_envio.json em main: é ele que dispara.
+    # Também disparam mudanças de código, regras e do workflow. O push do próprio workflow (GITHUB_TOKEN) não dispara.
+    branches: [main]
     paths:
-      - "cockpit-logistico/data/entrada/**"
+      - "cockpit-logistico/data/fila/**"
+      - "data/entrada/**"   # [monorepo] transição: painel antigo em cache ainda grava na raiz de main
       - "cockpit-logistico/site/**"
       - "cockpit-logistico/pipeline/**"
       - "cockpit-logistico/config/**"
@@ -58,6 +59,14 @@ jobs:
       - name: Testes
         run: python -m pytest -q
 
+      # Transição: um painel antigo (em cache) ainda grava em data/entrada/ na raiz de main. Guarda esses arquivos   # [monorepo]
+      # para o processamento; depois de gravar `dados`, o passo seguinte os tira de main.   # [monorepo]
+      - name: Guardar bases da raiz (data/entrada, painel antigo)   # [monorepo]
+        working-directory: .   # [monorepo]
+        run: |   # [monorepo]
+          mkdir -p "$RUNNER_TEMP/entrada-raiz"   # [monorepo]
+          if ls data/entrada/* >/dev/null 2>&1; then cp data/entrada/* "$RUNNER_TEMP/entrada-raiz/"; fi   # [monorepo]
+
       # Os dados gerados (histórico, publicado, rejeitados) vivem no branch `dados`, que cada execução SUBSTITUI por um
       # único commit órfão: o repositório não cresce a cada base. main fica só com o código.
       # 1) traz cockpit-logistico/data da ponta de `dados` (se o branch ainda não existe, começa do que há em main);
@@ -66,7 +75,7 @@ jobs:
       #    outras. Reprocessa todo o histórico retido quando versao_regras, regras.json ou pipeline/*.py mudaram em
       #    relação ao painel publicado (meta.hash_pipeline). Arquivo ruim vai para data/rejeitados/log.json (só nome
       #    e motivo). Aplica a retenção (regras.json › retencao_historico) e apaga a entrada processada;
-      # 3) publica `dados` = cockpit-logistico/data sem entrada/, num commit órfão, com --force-with-lease sobre o
+      # 3) publica `dados` = cockpit-logistico/data sem entrada/ nem fila/, num commit órfão, com --force-with-lease sobre o
       #    SHA lido em 1. Recusado (alguém enviou uma base nesse meio tempo): busca de novo, refaz e tenta outra vez.
       - name: "Tratar base(s) nova(s) e publicar: Acompanhamento Geral, cubagem e/ou SAP (ZSD042, VL06O)"
         env:
@@ -83,7 +92,9 @@ jobs:
             if git ls-remote --exit-code --heads origin dados >/dev/null; then
               git fetch --no-tags --depth=1 origin +refs/heads/dados:refs/remotes/origin/dados
               BASE_SHA=$(git rev-parse refs/remotes/origin/dados)
-              rm -rf "$TOPO/cockpit-logistico/data"
+              # tudo sai, menos cockpit-logistico/data/fila (o marcador versionado em main)
+              mkdir -p "$TOPO/cockpit-logistico/data"
+              find "$TOPO/cockpit-logistico/data" -mindepth 1 -maxdepth 1 ! -name fila -exec rm -rf {} +
               if git cat-file -e "$BASE_SHA:cockpit-logistico/data" 2>/dev/null; then
                 git -C "$TOPO" archive "$BASE_SHA" cockpit-logistico/data | tar -x -C "$TOPO"
               fi
@@ -99,19 +110,19 @@ jobs:
             python pipeline/processar.py $ARGS
           }
 
-          # Árvore do commit de `dados`, montada num índice temporário (o índice de main fica intacto): os dados sem
-          # entrada/ e uma cópia de .github/workflows -- o GitHub lê o workflow do próprio commit enviado, então sem
-          # ela o upload do painel no branch dados não dispararia nada.
+          # Árvore do commit de `dados`, montada num índice temporário (o índice de main fica intacto): só os dados,
+          # sem entrada/ (já processada) nem fila/ (o marcador fica em main).
           arvore_dados() {
             rm -f "$INDICE"
-            GIT_INDEX_FILE="$INDICE" git -C "$TOPO" add -f -- .github/workflows cockpit-logistico/data ':(exclude)cockpit-logistico/data/entrada'
+            GIT_INDEX_FILE="$INDICE" git -C "$TOPO" add -f -- cockpit-logistico/data ':(exclude)cockpit-logistico/data/entrada' ':(exclude)cockpit-logistico/data/fila'
             GIT_INDEX_FILE="$INDICE" git -C "$TOPO" write-tree
           }
 
           for tentativa in 1 2 3; do
             trazer_dados
+            mkdir -p data/entrada && cp "$RUNNER_TEMP"/entrada-raiz/* data/entrada/ 2>/dev/null || true   # [monorepo]
             processar
-            if [ -z "$(find "$TOPO/cockpit-logistico/data" -type f -not -path '*/entrada/*' -print -quit)" ]; then
+            if [ -z "$(find "$TOPO/cockpit-logistico/data" -type f -not -path '*/entrada/*' -not -path '*/fila/*' -print -quit)" ]; then
               echo "::error::Nada em cockpit-logistico/data depois de processar: não substituo o branch dados por um vazio."
               exit 1
             fi
@@ -129,6 +140,29 @@ jobs:
           done
           echo "::error::Não consegui gravar o resultado no branch dados depois de 3 tentativas."
           exit 1
+
+      # Transição: já processadas e gravadas em `dados`, as bases da raiz saem de main num commit pequeno. Push   # [monorepo]
+      # normal; recusado (main andou), refaz o commit em cima da ponta nova e tenta de novo.   # [monorepo]
+      - name: Tirar de main as bases da raiz já processadas   # [monorepo]
+        working-directory: .   # [monorepo]
+        run: |   # [monorepo]
+          set -u   # [monorepo]
+          NOMES=$(ls "$RUNNER_TEMP/entrada-raiz")   # [monorepo]
+          if [ -z "$NOMES" ]; then exit 0; fi   # [monorepo]
+          tirar() {   # [monorepo]
+            for n in $NOMES; do git rm -q --ignore-unmatch -- "data/entrada/$n"; done   # [monorepo]
+            if git diff --cached --quiet; then return 1; fi   # [monorepo]
+            git commit -qm "Bases da raiz (painel antigo) processadas e movidas para o branch dados"   # [monorepo]
+          }   # [monorepo]
+          tirar || exit 0   # [monorepo]
+          for t in 1 2 3; do   # [monorepo]
+            if git push origin HEAD:main; then exit 0; fi   # [monorepo]
+            echo "push em main recusado (tentativa $t/3): refazendo em cima da ponta nova"   # [monorepo]
+            git fetch --depth=50 origin main   # [monorepo]
+            git reset -q --hard origin/main   # [monorepo]
+            tirar || exit 0   # [monorepo]
+          done   # [monorepo]
+          echo "::warning::Não consegui tirar data/entrada da raiz de main; a próxima execução tenta de novo."   # [monorepo]
 
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3

@@ -2523,8 +2523,9 @@ $("#pub-remover").onclick = () => {
   removerToken(); atualizaPubConfig(); toast("Configuração removida deste notebook.");
 };
 // envia uma base crua (já sem dados pessoais) para cockpit-logistico/data/entrada/ do branch `dados` (onde vivem os
-// dados gerados; main fica só com código). O push no branch `dados` dispara a Action, que processa e publica.
-const BRANCH_DADOS = "dados";
+// dados gerados; main fica só com código). Depois de todas as bases, marcaFila grava um marcador em main, que dispara
+// a Action (só main pode publicar no ambiente github-pages); ela traz a entrada de `dados`, processa e publica.
+const BRANCH_DADOS = "dados", BRANCH_CODIGO = "main";
 async function enviaAoGitHub(repo, token, { bytes, nome, msg }) {
   const gz = await new Response(new Blob([bytes]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer();
   const b64 = b64DeBuffer(gz);
@@ -2539,6 +2540,24 @@ async function enviaAoGitHub(repo, token, { bytes, nome, msg }) {
     const erro = r.status === 401 ? "Token inválido ou expirado." : r.status === 403 || r.status === 404 ? "O token não tem acesso de escrita a este repositório." : `GitHub respondeu ${r.status}.`;
     throw new Error(erro);
   }
+}
+// marcador minúsculo em main (cockpit-logistico/data/fila/ultimo_envio.json): o push dispara a Action. Dois envios
+// ao mesmo tempo disputam o sha do arquivo (409/422): busca o sha de novo e tenta outra vez, até 3 vezes.
+async function marcaFila(repo, token, nomes) {
+  const api = `https://api.github.com/repos/${repo}/contents/cockpit-logistico/data/fila/ultimo_envio.json`;
+  const h = ghH(token);
+  const corpo = JSON.stringify({ enviado_em: new Date().toISOString(), arquivos: nomes }, null, 1) + "\n";
+  const content = b64DeBuffer(new TextEncoder().encode(corpo).buffer);
+  let r;
+  for (let tentativa = 1; tentativa <= 3; tentativa++) {
+    let sha;
+    const ex = await fetch(`${api}?ref=${BRANCH_CODIGO}`, { headers: h, cache: "no-store" });
+    if (ex.ok) sha = (await ex.json()).sha;
+    r = await fetch(api, { method: "PUT", headers: h,
+      body: JSON.stringify({ message: `Envio de base: ${nomes.join(", ")}`, content, sha, branch: BRANCH_CODIGO }) });
+    if (r.ok || ![409, 422].includes(r.status)) break;
+  }
+  if (!r.ok) throw new Error(r.status === 401 ? "Token inválido ou expirado." : `Bases enviadas, mas o GitHub recusou o aviso de processamento (${r.status}). Tente publicar de novo.`);
 }
 $("#form-publicar").addEventListener("submit", async (e) => {
   if (e.submitter?.value !== "ok") return;
@@ -2558,6 +2577,7 @@ $("#form-publicar").addEventListener("submit", async (e) => {
     const principal = extMain ? { nome: semGz(S.local.nomeAnon), desde: Date.now() } : null;
     const extCub = S.cubLocal && S.cub ? S.cub.meta.data_extracao : null;
     for (const x of lista) await enviaAoGitHub(repo, token, x);   // base crua com os dados pessoais esvaziados (repositório público)
+    await marcaFila(repo, token, lista.map((x) => `${nomeSeguro(x.nome)}.gz`));   // dispara a Action (em main)
     $("#dlg-publicar").close();
     avisoPublicacao("ok", "Publicado para todos ✓ — o painel do time atualiza em ~2 min");
     aguardaPublicacao(repo, extMain, extCub, S.sapLocal.map((x) => x.nomeEnvio), principal);
