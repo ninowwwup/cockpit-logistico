@@ -161,3 +161,38 @@ def test_envio_repete_em_conflito_de_sha_e_avisa_branch_de_dados_ausente():
     assert js.count("[409, 422].includes(") == 1
     assert "O branch de dados ainda não existe no repositório. Avise quem administra o Cockpit." in envia
     assert "validaTokenRepo(" in envia
+
+
+def test_open_graph():
+    """Link compartilhado (WhatsApp/Teams/LinkedIn) mostra a Visão gerencial: metatags OG + imagem 1200x630 < 300 KB."""
+    html = (SITE / "index.html").read_text("utf-8")
+
+    def meta(attr, nome):
+        m = re.search(r'<meta\s+%s="%s"\s+content="([^"]*)"' % (attr, re.escape(nome)), html)
+        assert m, f"falta <meta {attr}={nome}>"
+        return m.group(1)
+
+    assert meta("property", "og:title") and meta("property", "og:description")
+    assert meta("property", "og:image") == "https://ninowwwup.github.io/cockpit-logistico/og/cockpit-og.jpg"
+    assert meta("property", "og:image:width") == "1200"
+    assert meta("property", "og:image:height") == "630"
+    assert meta("property", "og:url").startswith("https://ninowwwup.github.io/cockpit-logistico/")
+    assert meta("property", "og:type") == "website"
+    assert meta("property", "og:locale") == "pt_BR"
+    assert meta("name", "twitter:card") == "summary_large_image"
+
+    img = SITE / "og" / "cockpit-og.jpg"
+    assert img.exists() and img.stat().st_size < 300 * 1024
+    b = img.read_bytes()
+    assert b[:2] == b"\xff\xd8"
+    i = 2
+    while i < len(b):   # percorre os segmentos até o SOFn (altura, largura)
+        assert b[i] == 0xFF
+        mk = b[i + 1]
+        n = int.from_bytes(b[i + 2:i + 4], "big")
+        if mk in (0xC0, 0xC1, 0xC2):
+            assert (int.from_bytes(b[i + 7:i + 9], "big"), int.from_bytes(b[i + 5:i + 7], "big")) == (1200, 630)
+            break
+        i += 2 + n
+    else:
+        raise AssertionError("JPEG sem SOF")
