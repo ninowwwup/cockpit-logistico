@@ -196,3 +196,29 @@ def test_open_graph():
         i += 2 + n
     else:
         raise AssertionError("JPEG sem SOF")
+
+
+def test_pagina_dashboard():
+    pg = SITE / "dashboard" / "index.html"
+    html = _html(pg)
+    assert 'name="robots" content="noindex' in html
+    assert '<meta property="og:title" content="Cockpit Logístico · Acompanhamento Geral">' in html
+    assert "../data/painel_diretoria.json" in (SITE / "assets" / "dashboard.js").read_text("utf-8") + html
+    for proibido in ("Plano de ação", "Importar base", "Publicar", "../index.html", "../#", 'href="../"', "dashboard.json"):
+        assert proibido not in html, proibido
+    assert "dashboard.json" not in (SITE / "assets" / "dashboard.js").read_text("utf-8").replace("painel_diretoria.json", "")
+    csp = _csp(html)
+    corpo = re.search(r"<script>(.*?)</script>", html, re.S).group(1)
+    h = base64.b64encode(hashlib.sha256(corpo.encode("utf-8")).digest()).decode()
+    assert f"'sha256-{h}'" in csp and "'unsafe-inline'" not in csp.split("style-src")[0]
+    assert len(re.findall(r"<script(?![^>]*\bsrc=)[^>]*>", html)) == 1
+
+
+def test_site_montado_carimba_assets_do_dashboard(tmp_path):
+    processar.build_site(tmp_path / "s", tmp_path / "d")
+    html = _html(tmp_path / "s" / "dashboard" / "index.html")
+    for a in ("app.css", "pivot.js", "dashboard.js"):
+        assert re.search(rf'(?:src|href)="../assets/{re.escape(a)}\?v=[0-9a-f]{{12}}"', html), a
+    corpo = re.search(r"<script>(.*?)</script>", html, re.S).group(1)
+    h = base64.b64encode(hashlib.sha256(corpo.encode("utf-8")).digest()).decode()
+    assert f"'sha256-{h}'" in _csp(html) and b"\r\n" not in (tmp_path / "s" / "dashboard" / "index.html").read_bytes()

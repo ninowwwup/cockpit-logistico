@@ -1136,28 +1136,15 @@ function renderWms() {
 }
 function renderPivots(cont, modo) {
   const canais = S.dash.regras.ordem_canais.filter((c) => S.filtros.canal === "TODOS" || c === S.filtros.canal);
-  const cab = `DATA ${fmtDiaLongo(T.hoje)}`;
-  cont.innerHTML = canais.map((c) => {
-    const p = dadosPivot(c, modo);
-    const maxCel = Math.max(1, ...p.linhas.flatMap((l) => l.v));
-    const heat = (v) => (v ? `style="background: rgba(var(--heat), ${(0.06 + 0.32 * (v / maxCel)).toFixed(3)})"` : "");
-    const th = (s, i) => p.etapas ? `<th class="th-wms"><small>etapa ${p.etapas[i]}</small>${esc(s)}</th>` : `<th>${esc(s)}</th>`;
-    return `<section class="pivot" data-canal="${c}" data-modo="${modo}">
-      <div class="pivot-titulo"><h2>${c}<span class="total">${fmt(p.total)} em aberto</span></h2>
-        <div style="display:flex;gap:6px">
+  cont.innerHTML = canais.map((c) => CockpitPivot.secaoHtml({
+    canal: c, p: dadosPivot(c, modo), modo, hoje: T.hoje, cadastro: ehCadastro(c), baseTxt: fmtDataHora(S.dash.meta.data_extracao),
+    sap: modo === "cockpit" ? sapPivot(c) : null, sapLink: true,
+    acoes: `<div style="display:flex;gap:6px">
           <button class="btn" data-tabela="${c}" aria-label="Copiar a dinâmica de ${c} como tabela"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="4" width="14" height="12" rx="1.5"/><path d="M3 8h14M3 12h14M8 4v12"/></svg>Copiar tabela</button>
           <button class="btn so-desktop" data-copiar="${c}">Copiar imagem</button>
           <button class="btn" data-png="${c}" aria-label="Baixar imagem de ${c}">PNG</button>
-        </div></div>
-      ${p.linhas.length ? `<div class="tabela-wrap"><table>
-        <thead><tr><th title="${esc(DICA_REF)}">${cab}</th>${p.st.map(th).join("")}<th>Total Geral</th></tr></thead>
-        <tbody>${p.linhas.map((l) => `<tr><td>${fmtDiaCurto(l.d)}</td>${l.v.map((v) => `<td class="cel" ${heat(v)}>${v ? fmt(v) : ""}</td>`).join("")}<td class="tot">${fmt(l.v.reduce((a, b) => a + b, 0))}</td></tr>`).join("")}
-        <tr class="tot"><td>Total Geral</td>${p.totCol.map((v) => `<td>${fmt(v)}</td>`).join("")}<td>${fmt(p.total)}</td></tr></tbody>
-      </table></div>` : `<div class="vazio">Nenhum pedido em aberto neste canal.</div>`}
-      ${modo === "cockpit" ? sapLinhaPivot(c) : ""}
-      <div class="pivot-rodape">Depósitos: ${p.deps.join(", ") || "–"} · <span title="${esc(DICA_REF)}">data de referência = ${ehCadastro(c) ? "Cadastrada em" : "Emitido em (sem hora, conta de 00:00)"}</span> · base extraída em ${fmtDataHora(S.dash.meta.data_extracao)}</div>
-    </section>`;
-  }).join("");
+        </div>`,
+  })).join("");
 }
 
 // dinâmica como tabela (TSV + HTML) para colar no Excel
@@ -1590,11 +1577,10 @@ function sapContagem(canal) {
   }
   return out;
 }
-function sapLinhaPivot(canal) {
+// contagem do rodapé SAP da dinâmica (null = sem ZSD042: a dinâmica omite a linha)
+function sapPivot(canal) {
   const sd = sapD();
-  if (!sd || !S.sap.zsd042) return "";
-  const c = sapContagem(canal);
-  return `<div class="pivot-rodape pivot-sap">SAP: <b>${fmt(c.pend)}</b> pendente${c.pend === 1 ? "" : "s"} de integração no WMS · <b>${fmt(c.bloq)}</b> bloqueada${c.bloq === 1 ? "" : "s"} no SAP · <a href="#sap" data-sap-canal="${esc(canal)}">ver remessas</a></div>`;
+  return !sd || !S.sap.zsd042 ? null : sapContagem(canal);
 }
 function sapPendentesTexto(canal) {
   const sd = sapD();

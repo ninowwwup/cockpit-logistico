@@ -12,7 +12,7 @@ const CACHE_FONTES = "cockpit-fontes";
 
 const APP = [
   "./", "index.html", "manifest.webmanifest",
-  `assets/app.css?v=${VERSAO}`, `assets/app.js?v=${VERSAO}`, `assets/equipe.js?v=${VERSAO}`,
+  `assets/app.css?v=${VERSAO}`, `assets/app.js?v=${VERSAO}`, `assets/equipe.js?v=${VERSAO}`, `assets/pivot.js?v=${VERSAO}`,
   "icons/logo.svg", "icons/favicon.svg", "icons/favicon-32.png",
   "icons/icon-192.png", "icons/icon-512.png", "icons/apple-touch-icon.png",
 ];
@@ -90,6 +90,7 @@ self.addEventListener("fetch", (e) => {
     e.respondWith(redePrimeiro(req, CACHE_DADOS, 8000));
     return;
   }
+  if (url.pathname.includes("/dashboard/")) return;       // link da diretoria: página própria, sempre da rede
   if (req.mode === "navigate") {
     e.respondWith(redePrimeiro(req, CACHE_APP, 6000).catch(async () =>
       (await caches.match("index.html", { ignoreSearch: true })) || Response.error()));

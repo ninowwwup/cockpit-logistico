@@ -130,6 +130,7 @@ def aplicar_avisos(dados: Path):
         meta["rejeitados"] = rej
     salvar_json(dash, arq)
     escrever_versao(dados)
+    escrever_painel_diretoria(dados)
 
 
 def escrever_versao(dados: Path) -> dict:
@@ -146,6 +147,66 @@ def escrever_versao(dados: Path) -> dict:
               "periodo": {"inicio": per.get("inicio"), "fim": per.get("fim")}}
     salvar_json(versao, dados / "publicado" / "versao.json")
     return versao
+
+
+def escrever_painel_diretoria(dados: Path) -> dict | None:
+    """Grava data/publicado/painel_diretoria.json: só o Acompanhamento Geral por canal (data de referência x status),
+    agregado, mais a contagem SAP (pendentes/bloqueadas) quando há sap.json. É o que a página /dashboard/ (link da
+    diretoria) lê no lugar do dashboard.json, que traz a lista de pedidos. Sem pedido, remessa, cliente ou transportadora.
+    Devolve o conteúdo, ou None se não há dashboard publicado."""
+    arq = dados / "publicado" / "dashboard.json"
+    if not arq.exists():
+        return None
+    dash = json.loads(arq.read_text("utf-8"))
+    m, regras = dash["meta"], dash["regras"]
+    ac = dash["acompanhamento"]
+    ci = {c: i for i, c in enumerate(ac["cols"])}
+    status = list(regras["status_no_acompanhamento"])
+    refs = regras.get("data_referencia_por_canal") or {}
+    sap = None
+    sap_arq = dados / "publicado" / "sap.json"
+    if sap_arq.exists():
+        try:
+            sap = json.loads(sap_arq.read_text("utf-8"))
+            if not sap.get("zsd042") or not (sap.get("meta") or {}).get("zsd042"):
+                sap = None
+        except Exception:
+            sap = None
+    st_sap = {"pendente": "0. Pendente de integração no WMS", "bloqueada": "Bloqueada no SAP"}
+    if sap:
+        st_sap |= {k: v for k, v in ((sap["meta"].get("config") or {}).get("status") or {}).items() if k in st_sap}
+        rs = sap["zsd042"]["resumo"]
+        ri = {c: i for i, c in enumerate(rs["cols"])}
+    canais = []
+    for canal in regras["ordem_canais"]:
+        por_dia: dict = {}
+        deps = set()
+        for r in ac["rows"]:
+            if r[ci["Canal"]] != canal:
+                continue
+            if r[ci["status"]] not in status:
+                continue   # etapa fora das colunas da tabela: não entra
+            v = por_dia.setdefault(r[ci["data"]], [0] * len(status))
+            v[status.index(r[ci["status"]])] += int(r[ci["pedidos"]])
+            if r[ci["Depósito"]] is not None:
+                deps.add(str(r[ci["Depósito"]]))
+        linhas = [{"d": d, "v": por_dia[d]} for d in sorted(por_dia)]
+        tot_st = [sum(l["v"][i] for l in linhas) for i in range(len(status))]
+        cont = None
+        if sap:
+            cont = {"pend": 0, "bloq": 0}
+            for r in rs["rows"]:
+                if r[ri["Canal"]] != canal:
+                    continue
+                k = "pend" if r[ri["Status SAP"]] == st_sap["pendente"] else "bloq" if r[ri["Status SAP"]] == st_sap["bloqueada"] else None
+                if k:
+                    cont[k] += int(r[ri["remessas"]])
+        canais.append({"canal": canal, "total": sum(tot_st), "status": status, "linhas": linhas, "totais_status": tot_st,
+                       "depositos": sorted(deps), "referencia": refs.get(canal, "Cadastrada em"), "sap": cont})
+    out = {"meta": {"data_extracao": m["data_extracao"], "processado_em": m.get("processado_em"), "arquivo": m.get("arquivo")},
+           "canais": canais}
+    salvar_json(out, dados / "publicado" / "painel_diretoria.json")
+    return out
 
 
 def resumo_snapshot(dash: dict) -> dict:
@@ -252,6 +313,7 @@ def processar_arquivo(caminho: Path, regras: dict, dados: Path) -> dict:
         shutil.copy(pasta / "dashboard.json", atual)
         shutil.copy(pasta / "tratada.csv.gz", pub / "base_tratada.csv.gz")
         escrever_versao(dados)
+        escrever_painel_diretoria(dados)
 
     # 5) Índice do histórico
     idx_path = pub / "historico.json"
@@ -477,6 +539,7 @@ def recalcular_sap(dados: Path, regras: dict):
         return None
     sap = cockpit.montar_sap(bases.get("zsd042"), bases.get("vl06o"), wms_publicado(dados), regras)
     salvar_json(sap, dados / "publicado" / "sap.json")
+    escrever_painel_diretoria(dados)
     return sap
 
 
@@ -509,7 +572,7 @@ def reprocessar_tudo(dados: Path, regras: dict, erros: list | None = None) -> in
     brutas = sorted((dados / "historico").glob("*/*/bruta.*.gz"))
     pub = dados / "publicado"
     sobras = _linhas_sem_pasta(dados, "historico")
-    for arq in ("dashboard.json", "historico.json", "base_tratada.csv.gz", "versao.json"):
+    for arq in ("dashboard.json", "historico.json", "base_tratada.csv.gz", "versao.json", "painel_diretoria.json"):
         (pub / arq).unlink(missing_ok=True)
     _reprocessar_lote(brutas, processar_arquivo, dados, regras, erros)
     _devolver_linhas(dados, "historico", sobras)
@@ -654,9 +717,16 @@ def build_site(destino: Path, dados: Path):
     idx = destino / "index.html"
     if idx.exists():
         html = idx.read_text("utf-8")
-        for asset in ("assets/app.css", "assets/app.js", "assets/equipe.js"):
+        for asset in ("assets/app.css", "assets/app.js", "assets/equipe.js", "assets/pivot.js"):
             html = html.replace(f'"{asset}"', f'"{asset}?v={v}"')
         idx.write_bytes(html.encode("utf-8"))   # LF sempre: o hash da CSP do script inline depende dos bytes
+    # página da diretoria (/dashboard/): mesmos assets, caminho relativo à pasta
+    dash_html = destino / "dashboard" / "index.html"
+    if dash_html.exists():
+        html = dash_html.read_text("utf-8")
+        for asset in ("assets/app.css", "assets/pivot.js", "assets/dashboard.js"):
+            html = html.replace(f'"../{asset}"', f'"../{asset}?v={v}"')
+        dash_html.write_bytes(html.encode("utf-8"))
     try:
         import icones
         icones.gerar(destino / "icons")
@@ -728,6 +798,7 @@ def main():
     if not arquivos:
         print("Nenhuma base nova em data/entrada/.")
     aplicar_avisos(dados)
+    escrever_painel_diretoria(dados)   # também gera o arquivo na 1ª vez, com a base já publicada
     try:   # retenção não pode impedir a publicação
         apagado = aplicar_retencao(dados, regras, datetime.now(cockpit.TZ_BR).replace(tzinfo=None))
         if any(apagado.values()):

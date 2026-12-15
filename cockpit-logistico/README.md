@@ -4,6 +4,8 @@ Painel gerencial publicado no GitHub Pages. A cada nova exportação do Senior W
 
 **Painel:** https://ninowwwup.github.io/cockpit-logistico/
 
+**Link da diretoria:** https://ninowwwup.github.io/cockpit-logistico/dashboard/ — só as tabelas do Acompanhamento Geral por canal (E-commerce, Lojas e Garantia), sem plano de ação, abas nem botões. Lê `data/painel_diretoria.json` (somente totais, sem pedidos), gerado pelo `processar.py` junto com `versao.json`, e se atualiza sozinha quando sai base nova.
+
 ## Como atualizar o painel
 
 | Jeito | Quando usar |
