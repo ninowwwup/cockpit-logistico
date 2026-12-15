@@ -97,3 +97,23 @@ def test_com_sap_traz_so_contagens(tmp_path, regras):
 
 def test_sem_dashboard_nao_escreve(tmp_path):
     assert processar.escrever_painel_diretoria(tmp_path / "data") is None
+
+
+def test_status_inesperado_e_ignorado(tmp_path, regras):
+    dados, _ = _processa(tmp_path, regras)
+    arq = dados / "publicado" / "dashboard.json"
+    d = json.loads(arq.read_text("utf-8"))
+    ci = {c: i for i, c in enumerate(d["acompanhamento"]["cols"])}
+    estranha = list(d["acompanhamento"]["rows"][0])
+    estranha[ci["status"]] = "9. Etapa nova"
+    d["acompanhamento"]["rows"].append(estranha)
+    arq.write_text(json.dumps(d), "utf-8")
+    p = processar.escrever_painel_diretoria(dados)
+    assert sum(c["total"] for c in p["canais"]) == sum(
+        r[ci["pedidos"]] for r in d["acompanhamento"]["rows"][:-1])
+
+
+def test_pagina_consulta_o_proprio_json_e_nao_o_versao():
+    js = (RAIZ / "site" / "assets" / "dashboard.js").read_text("utf-8")
+    assert "painel_diretoria.json" in js and "versao.json" not in js     # mudança só de SAP também atualiza
+    assert "setInterval" in js and "60000" in js and "document.hidden" in js

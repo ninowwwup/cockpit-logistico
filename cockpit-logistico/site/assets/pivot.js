@@ -27,15 +27,15 @@ function secaoHtml(o) {
   const maxCel = Math.max(1, ...p.linhas.flatMap((l) => l.v));
   const heat = (v) => (v ? `style="background: rgba(var(--heat), ${(0.06 + 0.32 * (v / maxCel)).toFixed(3)})"` : "");
   const th = (s, i) => p.etapas ? `<th class="th-wms"><small>etapa ${p.etapas[i]}</small>${esc(s)}</th>` : `<th>${esc(s)}</th>`;
-  return `<section class="pivot" data-canal="${c}" data-modo="${modo}">
-      <div class="pivot-titulo"><h2>${c}<span class="total">${fmt(p.total)} em aberto</span></h2>${o.acoes || ""}</div>
+  return `<section class="pivot" data-canal="${esc(c)}" data-modo="${esc(modo)}">
+      <div class="pivot-titulo"><h2>${esc(c)}<span class="total">${fmt(p.total)} em aberto</span></h2>${o.acoes || ""}</div>
       ${p.linhas.length ? `<div class="tabela-wrap"><table>
         <thead><tr><th title="${esc(DICA_REF)}">DATA ${fmtDiaLongo(o.hoje)}</th>${p.st.map(th).join("")}<th>Total Geral</th></tr></thead>
         <tbody>${p.linhas.map((l) => `<tr><td>${fmtDiaCurto(l.d)}</td>${l.v.map((v) => `<td class="cel" ${heat(v)}>${v ? fmt(v) : ""}</td>`).join("")}<td class="tot">${fmt(l.v.reduce((a, b) => a + b, 0))}</td></tr>`).join("")}
         <tr class="tot"><td>Total Geral</td>${p.totCol.map((v) => `<td>${fmt(v)}</td>`).join("")}<td>${fmt(p.total)}</td></tr></tbody>
       </table></div>` : `<div class="vazio">Nenhum pedido em aberto neste canal.</div>`}
       ${modo === "cockpit" && o.sap ? sapHtml(o.sap, c, o.sapLink) : ""}
-      <div class="pivot-rodape">Depósitos: ${p.deps.join(", ") || "–"} · <span title="${esc(DICA_REF)}">data de referência = ${o.cadastro ? "Cadastrada em" : "Emitido em (sem hora, conta de 00:00)"}</span> · base extraída em ${esc(o.baseTxt)}</div>
+      <div class="pivot-rodape">Depósitos: ${p.deps.map(esc).join(", ") || "–"} · <span title="${esc(DICA_REF)}">data de referência = ${o.cadastro ? "Cadastrada em" : "Emitido em (sem hora, conta de 00:00)"}</span> · base extraída em ${esc(o.baseTxt)}</div>
     </section>`;
 }
 

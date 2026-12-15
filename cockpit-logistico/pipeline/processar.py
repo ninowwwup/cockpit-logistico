@@ -184,6 +184,8 @@ def escrever_painel_diretoria(dados: Path) -> dict | None:
         for r in ac["rows"]:
             if r[ci["Canal"]] != canal:
                 continue
+            if r[ci["status"]] not in status:
+                continue   # etapa fora das colunas da tabela: não entra
             v = por_dia.setdefault(r[ci["data"]], [0] * len(status))
             v[status.index(r[ci["status"]])] += int(r[ci["pedidos"]])
             if r[ci["Depósito"]] is not None:

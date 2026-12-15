@@ -1,17 +1,18 @@
 /* Cockpit Logístico — página da diretoria (/dashboard/): só o Acompanhamento Geral por canal.
-   Lê data/painel_diretoria.json (agregado, sem pedidos) e confere data/versao.json a cada 60 s com a aba visível. */
+   Lê data/painel_diretoria.json (agregado, sem pedidos) e o rebusca a cada 60 s com a aba visível. */
 (() => {
 "use strict";
 const P = CockpitPivot;
 const $ = (s) => document.querySelector(s);
 const CANAL_COR = { "E-COMMERCE": "var(--s-ecom)", "LOJAS": "var(--s-lojas)", "GARANTIA": "var(--s-garantia)" };
 const NOME = { "E-COMMERCE": "E-commerce", "LOJAS": "Lojas", "GARANTIA": "Garantia" };
-let dados = null, filtro = "TODOS", offline = false;
+let dados = null, carimbo = null, filtro = "TODOS", offline = false;
 
-async function buscaJson(url) {
+// texto cru: o carimbo é o próprio conteúdo, então qualquer mudança (base WMS ou só SAP) atualiza a tela
+async function buscaTexto(url) {
   const r = await fetch(`${url}?t=${Date.now()}`, { cache: "no-store" });
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
-  return r.json();
+  return r.text();
 }
 
 function render() {
@@ -32,29 +33,22 @@ function render() {
   })).join("");
 }
 
+// a cada 60 s (aba visível) busca painel_diretoria.json (poucos KB); só redesenha se o conteúdo mudou.
+// Falha de rede: mantém a última tabela na tela, com o aviso de "sem conexão".
 async function carrega() {
-  try { dados = await buscaJson("../data/painel_diretoria.json"); offline = false; }
-  catch (e) {
-    if (!dados) { $("#dir-canais").innerHTML = `<div class="dir-aviso">Não foi possível carregar o acompanhamento agora. A página tenta de novo sozinha.</div>`; $("#dir-base-txt").textContent = "Sem dados"; return; }
-    offline = true;   // mantém a última tabela na tela
-  }
-  render();
-}
-
-// a cada 60 s (aba visível) confere o arquivo minúsculo versao.json; só recarrega o painel se a base mudou
-async function confere() {
-  if (document.hidden) return;
   try {
-    const v = await buscaJson("../data/versao.json");
-    if (!dados || v.data_extracao !== dados.meta.data_extracao || v.processado_em !== dados.meta.processado_em) return carrega();
-    if (offline) { offline = false; render(); }
+    const txt = await buscaTexto("../data/painel_diretoria.json");
+    const mudou = txt !== carimbo || offline;
+    if (txt !== carimbo) { dados = JSON.parse(txt); carimbo = txt; }
+    offline = false;
+    if (mudou) render();
   } catch (e) {
-    if (dados && !offline) { offline = true; render(); }
-    else if (!dados) carrega();
+    if (!dados) { $("#dir-canais").innerHTML = `<div class="dir-aviso">Não foi possível carregar o acompanhamento agora. A página tenta de novo sozinha.</div>`; $("#dir-base-txt").textContent = "Sem dados"; return; }
+    if (!offline) { offline = true; render(); }
   }
 }
-setInterval(confere, 60000);
-document.addEventListener("visibilitychange", () => { if (!document.hidden) confere(); });
+setInterval(() => { if (!document.hidden) carrega(); }, 60000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) carrega(); });
 
 $("#dir-chips").addEventListener("click", (e) => {
   const b = e.target.closest("button[data-canal]");
