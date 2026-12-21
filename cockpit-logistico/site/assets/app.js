@@ -395,7 +395,7 @@ function barrasH(cont, { cats, series, total = true, unidade = "pedidos", aoClic
       const ultimo = j === segs.length - 1;
       const p = el("path", { d: ultimo ? pathBarraH(x, y, w, barH, 4) : `M${x},${y}h${w}v${barH}h-${w}z`, fill: o.s.cor, class: "seg-h" }, svg);
       const html = `<b>${esc(c)}</b>${vis.length > 1 ? linhaTip(o.s.cor, o.s.nome, fmt(o.v)) + linhaTip("", "Total da etapa", fmt(tot[i])) : linhaTip("", unidade, fmt(o.v))}`;
-      if (aoClicar) { p.style.cursor = "pointer"; p.addEventListener("click", () => aoClicar(originais[i])); }
+      if (aoClicar) { p.style.cursor = "pointer"; p.addEventListener("click", () => aoClicar(originais[i], o.s.nome)); }
       p.addEventListener("mousemove", (e) => mostraTip(html, e));
       p.addEventListener("mouseleave", escondeTip);
       x += sx(o.v);
@@ -793,7 +793,7 @@ function renderEtapas() {
   raiz.addEventListener("mouseleave", escondeTip);
 })();
 function abrePedidosEtapa(etapa = "TODOS", prazo = "TODOS", doFiltroVisao = false) {
-  Object.assign(S.ped, { busca: "", status: etapa, prazo, mud: "TODOS", transp: "TODOS", wms: "TODOS", corte: false, pag: 0,
+  Object.assign(S.ped, { busca: "", status: etapa, prazo, mud: "TODOS", transp: "TODOS", wms: "TODOS", corte: false, pag: 0, extra: null,
     canais: doFiltroVisao && S.vis.canais.length ? [...S.vis.canais] : null, centros: doFiltroVisao && S.vis.centros.length ? [...S.vis.centros] : null });
   $("#ped-busca").value = "";
   $('.abas button[data-aba="pedidos"]').click();
@@ -960,7 +960,7 @@ function renderTransicoes(c) {
 }
 $("#mudou-chips").addEventListener("click", (e) => {
   const b = e.target.closest("button[data-mud]"); if (!b) return;
-  Object.assign(S.ped, { busca: "", status: "TODOS", prazo: "TODOS", mud: b.dataset.mud, canais: null, centros: null, pag: 0 });
+  Object.assign(S.ped, { busca: "", status: "TODOS", prazo: "TODOS", mud: b.dataset.mud, canais: null, centros: null, pag: 0, extra: null });
   $("#ped-busca").value = "";
   $('.abas button[data-aba="pedidos"]').click();
 });
@@ -1012,124 +1012,155 @@ function dadosPivot(canal, modo = "cockpit") {
   return { st, etapas, linhas, totCol, total: totCol.reduce((a, b) => a + b, 0), deps, modo };
 }
 
-function renderAcomp() { renderPivots($("#pivots"), "cockpit"); renderPlano(); }
+function renderAcomp() { renderPivots($("#pivots"), "cockpit"); renderMat(); }
 
-// ============================================================ PLANO DE AÇÃO
+// ============================================================ PRODUTO ACABADO × PEÇAS
+// Tipo de material pelo depósito do WMS (regras.json → depositos_tipo). Bases publicadas antes da regra usam o mapa abaixo.
 const ehCorte = (p) => /CORTE/.test(String(p["Status WMS"] || "").toUpperCase());
-const DONO_ETAPA = {
-  "1": ["Planejamento / gerar onda", "liberar ondas e tratar cortes"],
-  "2": ["Separação", "concluir a separação das ondas abertas"],
-  "3": ["Conferência", "conferir e embalar o que já foi separado"],
-  "4": ["Faturamento", "emitir as notas do que já foi conferido"],
+const DEP_TIPO_PADRAO = { B110: "PA", B114: "PA", B413: "PA", B149: "PA", B137: "PA", B130: "Peças", B412: "Peças", B416: "Peças" };
+const tipoDe = (p) => (S.dash.regras.depositos_tipo || DEP_TIPO_PADRAO)[String(p["Depósito"] || "")] || "Outros";
+const TIPO_ORD = { PA: 0, "Peças": 1, Outros: 2 };
+const TIPO_NOME = { TODOS: "Todos", PA: "Produto Acabado", "Peças": "Peças" };
+const tagTipo = (t) => `<span class="tag-tipo ${t === "PA" ? "pa" : t === "Peças" ? "pecas" : ""}">${esc(t)}</span>`;
+const MAT_AGR = {
+  tipo: ["Tipo", (p) => tipoDe(p)],
+  deposito: ["Depósito", (p) => `${p["Depósito"] || "?"} · ${tipoDe(p)}`],
+  canal_tipo: ["Canal × Tipo", (p) => `${NOME_CANAL[p.Canal] || p.Canal} · ${tipoDe(p)}`],
+  canal_deposito: ["Canal × Depósito", (p) => `${NOME_CANAL[p.Canal] || p.Canal} · ${p["Depósito"] || "?"}`],
+  centro_deposito: ["Centro × Depósito", (p) => `${p.Centro} / ${p["Depósito"] || "?"} · ${tipoDe(p)}`],
 };
-const COL_ETAPA = { "1": REF, "2": "Onda Gerada em", "3": "Separado em", "4": "Conferido em" };
-// Previsão: o pedido sai da etapa em que está e leva o tempo típico (p75 dos faturados recentes do canal) até faturar.
-function preve(p, ref) {
-  const e = String(p["Status Cockpit"]).slice(0, 1);
-  const ts = p[COL_ETAPA[e]] || refDe(p);
-  const m = T.ateFat.find((r) => r.Canal === p.Canal && String(r.etapa) === e);
-  if (!ts || !m || !p["Limite prazo"]) return null;
-  const fim = dtBR(ts).getTime() + m.p75 * 3600e3;
-  return { fim: Math.max(fim, ref), folga: (dtBR(p["Limite prazo"]).getTime() - Math.max(fim, ref)) / 3600e3, n: m.n };
+const MAT_ETAPAS = () => S.dash.regras.status_no_acompanhamento.filter((s) => !String(s).startsWith("5"));
+const MAT_COR_ETAPA = ["#9db8e8", "#5b8fe0", "#1857C8", "#0A2F6E"];
+const aberto = (p) => !String(p["Status Cockpit"] || "").startsWith("5");
+const matOk = (p) => (S.mat.tipo === "TODOS" || tipoDe(p) === S.mat.tipo) && (!S.mat.deps.length || S.mat.deps.includes(String(p["Depósito"])));
+const mediana = (a) => { if (!a.length) return null; const s = [...a].sort((x, y) => x - y), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
+function matFaixas() {
+  const fx = S.dash.regras.faixas_aging_horas || [24, 48, 72], cores = ["var(--good)", "var(--warning)", "var(--serious)", "var(--critical)"];
+  return [...fx, Infinity].map((lim, i) => ({ nome: i === 0 ? `até ${fx[0]} h` : lim === Infinity ? `acima de ${fx[i - 1]} h` : `${fx[i - 1]}–${lim} h`,
+    cor: cores[Math.min(i, 3)], ok: (h) => h >= (i ? fx[i - 1] : -Infinity) && h < lim }));
 }
-function dadosPlano(canal) {
-  const ref = dtBR(S.dash.meta.data_extracao).getTime();
-  const peds = filtra(T.pedidos).filter((p) => p.Canal === canal && /^[1-4]\./.test(p["Status Cockpit"]));
-  peds.forEach((p) => { p._prev = preve(p, ref); });
-  const atras = peds.filter((p) => p["Situação prazo"] === "Atrasado");
-  const salv = peds.filter((p) => p["Situação prazo"] !== "Atrasado");
-  const vaiEstourar = salv.filter((p) => p._prev && p._prev.folga < 0);
-  const vence12 = salv.filter((p) => p.limite != null && p.limite <= 12);
-  const cortes = filtra(T.pedidos).filter((p) => p.Canal === canal && ehCorte(p));
-  const porEtapa = ["1", "2", "3", "4"].map((e) => {
-    const l = peds.filter((p) => p["Status Cockpit"].startsWith(e + "."));
-    const at = l.filter((p) => p["Situação prazo"] === "Atrasado").length;
-    const par = l.map((p) => p.parado).sort((a, b) => a - b);
-    return { e, n: l.length, at, risco: l.filter((p) => p._prev && p._prev.folga < 0 && p["Situação prazo"] !== "Atrasado").length, parMed: par.length ? par[Math.floor(par.length / 2)] : null };
+// Ordem dos grupos: tipo (PA, Peças), canal na ordem das regras, depósito.
+function matOrdem(a, b) {
+  const oc = S.dash.regras.ordem_canais || [], ka = (x) => [x.canalIdx, TIPO_ORD[x.tipo] ?? 9, x.chave];
+  const A = ka(a), B = ka(b);
+  for (let i = 0; i < A.length; i++) if (A[i] !== B[i]) return A[i] < B[i] ? -1 : 1;
+  return 0;
+}
+function matDados() {
+  const fk = MAT_AGR[S.mat.agr][1], porCanal = S.mat.agr.startsWith("canal"), oc = S.dash.regras.ordem_canais || [];
+  const peds = filtra(T.pedidos).filter((p) => aberto(p) && matOk(p));
+  const m = new Map();
+  for (const p of peds) {
+    const k = fk(p);
+    if (!m.has(k)) m.set(k, { chave: k, tipo: tipoDe(p), canal: p.Canal, canalIdx: porCanal ? oc.indexOf(p.Canal) : 0, peds: [] });
+    m.get(k).peds.push(p);
+  }
+  const grupos = [...m.values()].sort(matOrdem);
+  grupos.forEach((g) => {
+    const l = g.peds;
+    g.n = l.length; g.atr = l.filter((p) => p["Situação prazo"] === "Atrasado").length; g.risco = l.filter((p) => p["Situação prazo"] === "Em risco").length;
+    g.ok = g.n - g.atr - g.risco; g.velho = Math.max(...l.map((p) => p.idade || 0));
+    g.uni = soma(l, "Qtde Uni"); g.sku = soma(l, "Qtde SKU"); g.vol = soma(l, "Qtde Volume"); g.corte = l.filter(ehCorte).length;
+    g.acima48 = l.filter((p) => (p.idade || 0) > 48).length;
   });
-  const gargalo = [...porEtapa].sort((a, b) => (b.at + b.risco) - (a.at + a.risco))[0];
-  // fila: primeiro os que ainda dá para salvar (menor folga prevista), depois cortes, depois atrasados mais antigos
-  const fila = [...vaiEstourar].sort((a, b) => a._prev.folga - b._prev.folga).slice(0, 8);
-  const s7 = pctPrazoCanal(canal, 0, 7), s7a = pctPrazoCanal(canal, 7, 7);
-  return { canal, peds, atras, salv, vaiEstourar, vence12, cortes, porEtapa, gargalo, fila, s7, s7a,
-    prazo: (S.dash.regras.prazos_faturamento_horas || {})[canal] };
+  return { peds, grupos, fk };
 }
-function pctPrazoCanal(canal, desloc, dias) {
-  const fim = new Date(Date.UTC(...T.hoje.split("-").map((x, i) => +x - (i === 1 ? 1 : 0))) - desloc * 86400e3);
-  const ini = new Date(fim.getTime() - (dias - 1) * 86400e3), iso = (d) => d.toISOString().slice(0, 10);
-  const r = filtra(T.sla).filter((x) => x.Canal === canal && x.data >= iso(ini) && x.data <= iso(fim));
-  const n = soma(r, "faturados");
-  return n ? soma(r, "no_prazo") / n : null;
+// Abre a aba Pedidos com um filtro vindo daqui (texto exibido + função), além dos filtros nativos de etapa/prazo/corte.
+function abrePedidosFn(txt, fn, { status = "TODOS", prazo = "TODOS", corte = false } = {}) {
+  Object.assign(S.ped, { busca: "", status, prazo, mud: "TODOS", transp: "TODOS", wms: "TODOS", corte, canais: null, centros: null, pag: 0, extra: { txt, fn } });
+  $("#ped-busca").value = "";
+  $('.abas button[data-aba="pedidos"]').click();
 }
-function textoPlano(d) {
-  const nome = NOME_CANAL[d.canal] || d.canal, linhas = [];
-  const pct = (v) => (v == null ? "–" : `${nf1.format(v * 100)}%`);
-  const tend = d.s7 != null && d.s7a != null ? ` (${d.s7 >= d.s7a ? "▲" : "▼"} ${nf1.format(Math.abs(d.s7 - d.s7a) * 100)} p.p. vs. semana anterior)` : "";
-  linhas.push({ t: "Situação", x: `${fmt(d.peds.length)} pedidos ainda não faturados; ${fmt(d.atras.length)} já passaram do prazo de ${d.prazo}h. Faturado no prazo nos últimos 7 dias: ${pct(d.s7)}${tend}.` });
-  const tot = T.ateFat.find((r) => r.Canal === d.canal && String(r.etapa) === "1");
-  const lt = (S.dash.leadtime || []).filter((l) => l.chave === d.canal && ["Referência → Onda", "Onda → Separado", "Separado → Conferido", "Conferido → Faturado"].includes(l.etapa) && l.mediana != null);
-  if (tot && lt.length) {
-    const soma4 = lt.reduce((a, l) => a + l.mediana, 0), maior = [...lt].sort((a, b) => b.mediana - a.mediana)[0];
-    const cabe = tot.p50 <= d.prazo;
-    linhas.push({ t: "Diagnóstico", x: `Nos últimos 14 dias, metade dos pedidos levou até ${fmtHoras(tot.p50)} da data de referência ao faturamento e 1 em cada 4 passou de ${fmtHoras(tot.p75)} (prazo: ${d.prazo}h). ${cabe ? "O processo comporta o prazo; os atrasos vêm da cauda de pedidos que ficam parados." : "O fluxo típico já é maior que o prazo: sem mudar o processo, o canal não chega ao SLA só com mutirão."} O maior tempo está em ${maior.etapa} (mediana ${fmtHoras(maior.mediana)}, ${nf1.format((maior.mediana / soma4) * 100)}% do caminho): é a etapa onde ganhar tempo mais aproxima o canal do prazo.` });
-  }
-  if (d.vaiEstourar.length) linhas.push({ p: 1, t: "Salvar o SLA de hoje", x: `${fmt(d.vaiEstourar.length)} pedidos ainda estão no prazo, mas pelo ritmo histórico do canal vão estourar. São eles que movem o indicador: priorizar a fila abaixo, começando pelos de menor folga.${d.vence12.length ? ` ${fmt(d.vence12.length)} vencem nas próximas 12h.` : ""}` });
-  if (d.cortes.length) {
-    const atC = d.cortes.filter((p) => p["Situação prazo"] === "Atrasado").length;
-    const velho = Math.max(...d.cortes.map((p) => p.idade));
-    linhas.push({ p: 2, t: "Tratar os cortes", x: `${fmt(d.cortes.length)} pedidos com corte no WMS (${fmt(atC)} já atrasados, o mais antigo há ${fmtHoras(velho)}). Corte trava o pedido até alguém decidir: repor/remanejar o estoque e liberar, ou cancelar e reprocessar. Cobrar de Planejamento/Inventário um retorno por pedido.` });
-  }
-  if (d.gargalo && d.gargalo.at + d.gargalo.risco > 0) {
-    const [dono, acao] = DONO_ETAPA[d.gargalo.e];
-    linhas.push({ p: 3, t: `Gargalo: ${ROT_CURTO[S.dash.regras.status_no_acompanhamento[+d.gargalo.e - 1]] || "etapa " + d.gargalo.e}`, x: `É a etapa com mais pedidos atrasados ou previstos para atrasar (${fmt(d.gargalo.at)} atrasados + ${fmt(d.gargalo.risco)} em rota de atraso, de ${fmt(d.gargalo.n)}). Parados em média ${d.gargalo.parMed != null ? fmtHoras(d.gargalo.parMed) : "–"} sem movimento. Responsável: ${dono} — ${acao}.` });
-  }
-  if (d.atras.length) {
-    const velhos = [...d.atras].sort((a, b) => b.idade - a.idade);
-    linhas.push({ p: 4, t: "Zerar o backlog atrasado", x: `${fmt(d.atras.length)} pedidos já fora do prazo, o mais antigo com ${fmtHoras(velhos[0].idade)}. Não recuperam o SLA, mas seguram estoque e geram reclamação: definir um mutirão por idade, do mais antigo para o mais novo, sem tirar gente da fila do item 1.` });
-  }
-  let k = 0; linhas.forEach((l) => { if (l.p) l.p = ++k; });
-  return linhas;
+function matAbre(chave, { etapa, prazo, corte, faixa, acima } = {}) {
+  const fk = MAT_AGR[S.mat.agr][1], fx = faixa != null ? matFaixas()[faixa] : null;
+  const partes = [chave == null ? TIPO_NOME[S.mat.tipo] : chave];
+  if (S.mat.deps.length && S.mat.agr !== "deposito" && S.mat.agr !== "canal_deposito") partes.push(`dep. ${S.mat.deps.join(", ")}`);
+  if (fx) partes.push(`idade ${fx.nome}`);
+  if (acima != null) partes.push(`idade acima de ${acima} h`);
+  if (!etapa && !prazo && !corte && !fx && acima == null) partes.push("em aberto");
+  abrePedidosFn(partes.join(" · "), (p) => aberto(p) && matOk(p) && (chave == null || fk(p) === chave) && (!fx || fx.ok(p.idade || 0)) && (acima == null || (p.idade || 0) > acima),
+    { status: etapa || "TODOS", prazo: prazo || "TODOS", corte: !!corte });
 }
-function renderPlano() {
-  if (!S.dash.pedidos_abertos) { $("#planos").innerHTML = ""; return; }
-  const canais = S.dash.regras.ordem_canais.filter((c) => S.filtros.canal === "TODOS" || c === S.filtros.canal);
-  $("#planos").innerHTML = canais.map((c) => {
-    const d = dadosPlano(c), itens = textoPlano(d);
-    S.planos ??= {}; S.planos[c] = { d, itens };
-    const fila = d.fila.length ? `<div class="tabela-wrap"><table class="t plano-fila"><thead><tr><th>Pedido</th><th>Etapa · status WMS</th><th class="num">Vence em</th><th class="num">Previsão de faturar</th></tr></thead><tbody>
-      ${d.fila.map((p, i) => `<tr class="clicavel" data-pf="${c}|${i}" tabindex="0"><td>${esc(p["Pedido de Venda"])}</td><td>${esc(ROT_CURTO[p["Status Cockpit"]] || p["Status Cockpit"])} · ${esc(p["Status WMS"])}</td>
-        <td class="num">${fmtHoras(Math.max(p.limite, 0))}</td><td class="num"><span class="alerta">${fmtHoras(-p._prev.folga)} depois do prazo</span></td></tr>`).join("")}</tbody></table></div>` : "";
-    return `<article class="plano-card" style="--cor:${CORES_CANAL[c]}">
-      <header><h3>${esc(NOME_CANAL[c] || c)} <small title="${esc(DICA_REF)}">prazo ${d.prazo}h ${ehCadastro(c) ? "do cadastro" : "da emissão (00:00)"} ao faturamento</small></h3>
-        <div style="display:flex;gap:6px"><button class="btn" data-plano="${c}">Copiar plano</button>${d.cortes.length ? `<button class="btn" data-cortes="${c}">Ver ${fmt(d.cortes.length)} cortes</button>` : ""}</div></header>
-      <ol class="plano-itens">${itens.map((l) => `<li class="${l.p ? "p" + l.p : "sit"}"><b>${l.p ? `Prioridade ${l.p} · ` : ""}${esc(l.t)}</b><span>${esc(l.x)}</span></li>`).join("")}</ol>
-      ${fila ? `<h4>Fila para salvar o prazo (os ${d.fila.length} de menor folga)</h4>${fila}` : ""}
-    </article>`;
-  }).join("");
-  const ateTxt = T.ateFat.length ? "" : " Esta base ainda não tem o histórico de tempo até faturar; a previsão aparece na próxima base publicada.";
-  $("#plano-metodo").innerHTML = `<p>Para cada pedido ainda não faturado, o painel pega a etapa em que ele está e soma o tempo que <b>75% dos pedidos do mesmo canal</b> levaram dessa etapa até o faturamento nos últimos 14 dias. Se essa previsão passa do limite do prazo, o pedido entra em "rota de atraso".${ateTxt}</p>
-    <p>A ordem das prioridades segue o impacto no indicador: (1) pedidos que ainda estão no prazo mas vão estourar, porque são os únicos que ainda contam a favor do SLA; (2) cortes, porque travam o pedido até uma decisão; (3) a etapa com mais atrasos, para cobrar o responsável; (4) o backlog já atrasado, do mais antigo para o mais novo.</p>
-    <p>Cortes = status WMS com "CORTE" (COM CORTE, GERADO/GERADA COM CORTE). Os números respeitam os filtros de canal, centro e depósito no topo.</p>`;
+function renderMat() {
+  S.mat ??= { tipo: "TODOS", deps: [], agr: "tipo" };
+  const sec = $(".mat");
+  if (!S.dash.pedidos_abertos) { sec.hidden = true; return; }
+  sec.hidden = false;
+  // controles
+  $("#mat-tipo").innerHTML = ["TODOS", "PA", "Peças"].map((t) => `<button type="button" data-tipo="${t}" aria-pressed="${S.mat.tipo === t}">${TIPO_NOME[t]}</button>`).join("");
+  $("#mat-agr").innerHTML = Object.entries(MAT_AGR).map(([k, [n]]) => `<option value="${k}"${S.mat.agr === k ? " selected" : ""}>${n}</option>`).join("");
+  const base = filtra(T.pedidos).filter(aberto), cont = {};
+  base.forEach((p) => { const d = String(p["Depósito"] || "?"); cont[d] = (cont[d] || 0) + 1; });
+  const deps = Object.keys(cont).filter((d) => S.mat.tipo === "TODOS" || tipoDe({ "Depósito": d }) === S.mat.tipo)
+    .sort((a, b) => (TIPO_ORD[tipoDe({ "Depósito": a })] - TIPO_ORD[tipoDe({ "Depósito": b })]) || a.localeCompare(b));
+  S.mat.deps = S.mat.deps.filter((d) => deps.includes(d));
+  $("#mat-deps").innerHTML = `<span class="rot">Depósitos:</span>${deps.map((d) => `<button type="button" data-dep="${esc(d)}" aria-pressed="${S.mat.deps.includes(d)}">${esc(d)} ${tagTipo(tipoDe({ "Depósito": d }))}<small>${fmt(cont[d])}</small></button>`).join("")}${S.mat.deps.length ? `<button type="button" class="link" data-dep-limpa="1">limpar (todos)</button>` : `<small class="rot">· nenhum marcado = todos</small>`}`;
+
+  const { grupos } = matDados();
+  if (!grupos.length) { ["#mat-cards", "#mat-barras", "#mat-aging", "#mat-etapas", "#mat-carga"].forEach((s) => ($(s).innerHTML = `<div class="vazio">Sem pedidos em aberto para este filtro</div>`)); return; }
+  const corG = (g) => (S.mat.agr.startsWith("canal") ? CORES_CANAL[g.canal] : g.tipo === "PA" ? "var(--s-ecom)" : g.tipo === "Peças" ? "var(--s-garantia)" : "var(--axis)");
+  // 1. cartões
+  $("#mat-cards").innerHTML = grupos.map((g, i) => `<article class="mat-card" style="--cor:${corG(g)}">
+      <h3><span class="clk" data-g="${i}">${esc(g.chave)}</span>${S.mat.agr === "tipo" ? "" : tagTipo(g.tipo)}</h3>
+      <div><span class="num-g clk" data-g="${i}" title="Ver os pedidos em aberto">${fmt(g.n)}</span> <small>em aberto</small></div>
+      <div class="barra-p" title="no prazo ${fmt(g.ok)} · em risco ${fmt(g.risco)} · atrasados ${fmt(g.atr)}"><i style="width:${(g.ok / g.n) * 100}%;background:var(--good)"></i><i style="width:${(g.risco / g.n) * 100}%;background:var(--warning)"></i><i style="width:${(g.atr / g.n) * 100}%;background:var(--critical)"></i></div>
+      <div class="linhas">
+        <span>Atrasados</span><b class="clk" data-g="${i}" data-prazo="Atrasado" style="color:${g.atr ? "var(--critical)" : ""}">${fmt(g.atr)} · ${fmtPct(g.atr / g.n)}</b>
+        <span>Em risco</span><b class="clk" data-g="${i}" data-prazo="Em risco">${fmt(g.risco)}</b>
+        <span>Acima de 48 h</span><b class="clk" data-g="${i}" data-acima="48">${fmt(g.acima48)}</b>
+        <span>Mais antigo</span><b>${fmtHoras(g.velho)}</b>
+        <span>Com corte</span><b class="clk" data-g="${i}" data-corte="1">${fmt(g.corte)}</b>
+        <span>Unidades · SKUs</span><b>${fmt(g.uni)} · ${fmt(g.sku)}</b>
+      </div></article>`).join("");
+  // 2. fila por etapa (barras empilhadas; clique no segmento = grupo + etapa)
+  const et = MAT_ETAPAS(), cats = grupos.map((g) => g.chave);
+  barrasH($("#mat-barras"), { cats, series: et.map((e, j) => ({ nome: ROT_CURTO[e] || e, etapa: e, cor: MAT_COR_ETAPA[j % 4], valores: grupos.map((g) => g.peds.filter((p) => p["Status Cockpit"] === e).length) })),
+    aoClicar: (cat, serie) => matAbre(cat, { etapa: serie ? et.find((e) => (ROT_CURTO[e] || e) === serie) : undefined }) });
+  // 3. idade (aging)
+  const fxs = matFaixas();
+  barrasH($("#mat-aging"), { cats, series: fxs.map((f) => ({ nome: f.nome, cor: f.cor, valores: grupos.map((g) => g.peds.filter((p) => f.ok(p.idade || 0)).length) })),
+    aoClicar: (cat, serie) => matAbre(cat, serie ? { faixa: fxs.findIndex((f) => f.nome === serie) } : {}) });
+  // 4. onde está parado: grupo × etapa
+  const cel = (g, e) => { const l = g.peds.filter((p) => p["Status Cockpit"] === e), a = l.filter((p) => p["Situação prazo"] === "Atrasado").length;
+    return { n: l.length, a, med: mediana(l.map((p) => p.parado).filter((v) => v != null)) }; };
+  S.matCopia = [["Grupo", "Tipo", "Em aberto", "Atrasados", "% atrasados", "Em risco", "Mais antigo (h)", ...et.map((e) => ROT_CURTO[e] || e), "Com corte", "Unidades", "SKUs", "Volumes"]];
+  const linhasEt = grupos.map((g, i) => {
+    const cs = et.map((e) => cel(g, e));
+    S.matCopia.push([g.chave, g.tipo, g.n, g.atr, fmtPct(g.atr / g.n), g.risco, Math.round(g.velho), ...cs.map((c) => c.n), g.corte, g.uni, g.sku, g.vol]);
+    return `<tr><td><span class="clk" data-g="${i}">${esc(g.chave)}</span></td>${cs.map((c, j) => c.n
+      ? `<td class="num clk${c.a ? " crit" : ""}" data-g="${i}" data-etapa="${esc(et[j])}" title="Ver os pedidos">${fmt(c.n)}<span class="sub">${c.a ? `${fmt(c.a)} atras. · ` : ""}parado ${fmtHoras(c.med)}</span></td>` : `<td class="num">–</td>`).join("")}
+      <td class="num clk" data-g="${i}"><b>${fmt(g.n)}</b><span class="sub">${fmt(g.atr)} atras.</span></td></tr>`;
+  });
+  const totEt = et.map((e) => grupos.reduce((a, g) => a + g.peds.filter((p) => p["Status Cockpit"] === e).length, 0));
+  const gargalo = et[totEt.indexOf(Math.max(...totEt))];
+  $("#mat-etapas").innerHTML = `<p class="mat-nota">Maior fila: <b>${esc(ROT_CURTO[gargalo] || gargalo)}</b> (${fmt(Math.max(...totEt))} pedidos). Em vermelho, células com pedidos atrasados.</p>
+    <div class="tabela-wrap"><table class="t"><thead><tr><th>${esc(MAT_AGR[S.mat.agr][0])}</th>${et.map((e) => `<th class="num">${esc(ROT_CURTO[e] || e)}</th>`).join("")}<th class="num">Total</th></tr></thead>
+    <tbody>${linhasEt.join("")}</tbody>
+    <tfoot><tr><th>Total</th>${totEt.map((v, j) => `<th class="num clk" data-etapa="${esc(et[j])}">${fmt(v)}</th>`).join("")}<th class="num clk" data-todos="1">${fmt(totEt.reduce((a, b) => a + b, 0))}</th></tr></tfoot></table></div>`;
+  // 5. corte e carga
+  const tot = (k) => grupos.reduce((a, g) => a + g[k], 0);
+  $("#mat-carga").innerHTML = `<div class="tabela-wrap"><table class="t"><thead><tr><th>${esc(MAT_AGR[S.mat.agr][0])}</th><th class="num">Em aberto</th><th class="num">Com corte</th><th class="num">% corte</th><th class="num">Unidades</th><th class="num">SKUs</th><th class="num">Volumes</th><th class="num">Uni./pedido</th><th class="num">SKUs/pedido</th></tr></thead>
+    <tbody>${grupos.map((g, i) => `<tr><td><span class="clk" data-g="${i}">${esc(g.chave)}</span></td><td class="num clk" data-g="${i}">${fmt(g.n)}</td>
+      <td class="num${g.corte ? " clk crit" : ""}" ${g.corte ? `data-g="${i}" data-corte="1"` : ""}>${fmt(g.corte)}</td><td class="num">${fmtPct(g.corte / g.n)}</td>
+      <td class="num">${fmt(g.uni)}</td><td class="num">${fmt(g.sku)}</td><td class="num">${fmt(g.vol)}</td><td class="num">${nf1.format(g.uni / g.n)}</td><td class="num">${nf1.format(g.sku / g.n)}</td></tr>`).join("")}</tbody>
+    <tfoot><tr><th>Total</th><th class="num">${fmt(tot("n"))}</th><th class="num${tot("corte") ? " clk" : ""}" data-corte-todos="1">${fmt(tot("corte"))}</th><th class="num">${fmtPct(tot("corte") / tot("n"))}</th><th class="num">${fmt(tot("uni"))}</th><th class="num">${fmt(tot("sku"))}</th><th class="num">${fmt(tot("vol"))}</th><th class="num">${nf1.format(tot("uni") / tot("n"))}</th><th class="num">${nf1.format(tot("sku") / tot("n"))}</th></tr></tfoot></table></div>`;
+  S.matGrupos = grupos;
 }
-$("#planos").addEventListener("click", (e) => {
-  const b = e.target.closest("button[data-plano]");
-  if (b) {
-    const { d, itens } = S.planos[b.dataset.plano];
-    const txt = [`*Plano de ação · ${NOME_CANAL[d.canal] || d.canal}* — base de ${fmtDataHora(S.dash.meta.data_extracao)}`,
-      ...itens.map((l) => `${l.p ? `${l.p}) *${l.t}*` : `*${l.t}*`}: ${l.x}`),
-      ...(d.fila.length ? ["", "*Fila para salvar o prazo:*", ...d.fila.map((p) => `• ${p["Pedido de Venda"]} — ${ROT_CURTO[p["Status Cockpit"]] || p["Status Cockpit"]} (${p["Status WMS"]}), vence em ${fmtHoras(Math.max(p.limite, 0))}`)] : [])].join("\n");
-    navigator.clipboard.writeText(txt).then(() => toast("Plano copiado. Cole no WhatsApp ou e-mail do time."), () => toast("Não foi possível copiar."));
-    return;
-  }
-  const bc = e.target.closest("button[data-cortes]");
-  if (bc) {
-    S.filtros = { canal: bc.dataset.cortes, centro: S.filtros.centro, deposito: S.filtros.deposito };
-    Object.assign(S.ped, { busca: "", status: "TODOS", prazo: "TODOS", mud: "TODOS", transp: "TODOS", wms: "TODOS", corte: true, canais: null, centros: null, pag: 0 });
-    montaFiltros(); $('.abas button[data-aba="pedidos"]').click(); return;
-  }
-  const tr = e.target.closest("tr[data-pf]");
-  if (tr) { const [c, i] = tr.dataset.pf.split("|"); abrePedido(S.planos[c].d.fila[+i]); }
+$(".mat").addEventListener("click", (e) => {
+  const t = e.target;
+  const bt = t.closest("button[data-tipo]");
+  if (bt) { S.mat.tipo = bt.dataset.tipo; S.mat.deps = []; renderMat(); return; }
+  const bd = t.closest("button[data-dep]");
+  if (bd) { const d = bd.dataset.dep, i = S.mat.deps.indexOf(d); i < 0 ? S.mat.deps.push(d) : S.mat.deps.splice(i, 1); renderMat(); return; }
+  if (t.closest("[data-dep-limpa]")) { S.mat.deps = []; renderMat(); return; }
+  if (t.closest("#mat-copiar")) { copiaMatriz(S.matCopia || [], `Produto Acabado × Peças · ${TIPO_NOME[S.mat.tipo]} · por ${MAT_AGR[S.mat.agr][0]} · base ${fmtDataHora(S.dash.meta.data_extracao)}`, "Resumo copiado. Cole no Excel ou no e-mail (Ctrl+V).", "pa_pecas.csv"); return; }
+  const c = t.closest(".clk");
+  if (!c || !c.closest("#mat-cards, #mat-etapas, #mat-carga")) return;
+  const d = c.dataset, chave = d.g != null ? S.matGrupos[+d.g].chave : null;
+  if (d.corteTodos) return matAbre(null, { corte: true });
+  matAbre(chave, { etapa: d.etapa, prazo: d.prazo, corte: !!d.corte, faixa: d.faixa != null ? +d.faixa : undefined, acima: d.acima != null ? +d.acima : undefined });
 });
+$("#mat-agr").addEventListener("change", (e) => { S.mat.agr = e.target.value; renderMat(); });
 function renderWms() {
   if (!T.acompWms.length) { $("#pivots-wms").innerHTML = `<div class="vazio">Esta base foi publicada antes da dinâmica por status do WMS. Ela aparece na próxima base publicada.</div>`; return; }
   renderPivots($("#pivots-wms"), "wms");
@@ -1356,7 +1387,7 @@ $("#t-coleta").addEventListener("keydown", (e) => { const tr = e.target.closest(
 
 function abrePedidosDe(transp, etapa = "TODOS", canal = null, centro = null) {
   if (canal) S.filtros = { canal, centro: centro || "TODOS", deposito: "TODOS" };
-  Object.assign(S.ped, { busca: "", status: etapa, prazo: "TODOS", mud: "TODOS", transp, wms: "TODOS", corte: false, canais: null, centros: null, pag: 0 });
+  Object.assign(S.ped, { busca: "", status: etapa, prazo: "TODOS", mud: "TODOS", transp, wms: "TODOS", corte: false, canais: null, centros: null, pag: 0, extra: null });
   $("#ped-busca").value = "";
   montaFiltros();
   $('.abas button[data-aba="pedidos"]').click();
@@ -1477,7 +1508,7 @@ function pedidosFiltrados() {
     (f.transp === "TODOS" || (p.Transportadora || "(sem transportadora)") === f.transp) &&
     (f.wms === "TODOS" || p["Status WMS"] === f.wms) &&
     (!f.canais || f.canais.includes(p.Canal)) && (!f.centros || f.centros.includes(p.Centro)) &&
-    (!f.corte || ehCorte(p)) &&
+    (!f.corte || ehCorte(p)) && (!f.extra || f.extra.fn(p)) &&
     (!q || [p["Pedido de Venda"], p["Nota Fiscal"], p.Onda, p.Carga, p.Transportadora, p["Status WMS"]].some((v) => String(v ?? "").toUpperCase().includes(q))));
   const k = f.ord;
   l.sort((a, b) => (a[k] > b[k] ? 1 : a[k] < b[k] ? -1 : 0) * f.dir);
@@ -1503,7 +1534,7 @@ function renderPedidos() {
   const l = pedidosFiltrados(), porPag = 100, pags = Math.max(1, Math.ceil(l.length / porPag));
   S.ped.pag = Math.min(S.ped.pag, pags - 1);
   const pg = l.slice(S.ped.pag * porPag, (S.ped.pag + 1) * porPag);
-  $("#ped-sub").innerHTML = `${fmt(l.length)} pedidos · idade calculada até a extração (${fmtDataHora(S.dash.meta.data_extracao)}) a partir da <span title="${esc(DICA_REF)}">${ROT_REF}</span>${sapPendentesTexto(S.filtros.canal)}${filtroVisaoTxt() ? ` · filtro vindo da Visão: <b>${esc(filtroVisaoTxt())}</b> <button type="button" class="link" data-limpa-vis="1">remover</button>` : ""}`;
+  $("#ped-sub").innerHTML = `${fmt(l.length)} pedidos · idade calculada até a extração (${fmtDataHora(S.dash.meta.data_extracao)}) a partir da <span title="${esc(DICA_REF)}">${ROT_REF}</span>${sapPendentesTexto(S.filtros.canal)}${filtroVisaoTxt() ? ` · filtro vindo da Visão: <b>${esc(filtroVisaoTxt())}</b> <button type="button" class="link" data-limpa-vis="1">remover</button>` : ""}${S.ped.extra ? ` · filtro vindo do Acompanhamento: <b>${esc(S.ped.extra.txt)}</b> <button type="button" class="link" data-limpa-extra="1">remover</button>` : ""}`;
   const cel = (p, k) => {
     const v = p[k];
     if (k === "limite") return `<td>${prazoPill(p)}</td>`;
@@ -1530,7 +1561,10 @@ function renderPedidos() {
     <tbody>${pg.map((p, i) => `<tr class="clicavel" tabindex="0" data-i="${i}" aria-label="Ver detalhe do pedido ${esc(p["Pedido de Venda"])}">${colsPed.map(([k]) => cel(p, k)).join("")}</tr>`).join("") || `<tr><td colspan="${colsPed.length}" class="vazio">Nenhum pedido encontrado</td></tr>`}</tbody></table></div>
     <div class="pag"><span>Página ${S.ped.pag + 1} de ${pags}</span><div><button class="btn" data-p="-1" ${S.ped.pag === 0 ? "disabled" : ""}>Anterior</button><button class="btn" data-p="1" ${S.ped.pag >= pags - 1 ? "disabled" : ""}>Próxima</button></div></div>`;
 }
-$("#ped-sub").addEventListener("click", (e) => { if (e.target.closest("[data-limpa-vis]")) { S.ped.canais = S.ped.centros = null; S.ped.pag = 0; renderPedidos(); } });
+$("#ped-sub").addEventListener("click", (e) => {
+  if (e.target.closest("[data-limpa-vis]")) { S.ped.canais = S.ped.centros = null; S.ped.pag = 0; renderPedidos(); }
+  if (e.target.closest("[data-limpa-extra]")) { S.ped.extra = null; S.ped.pag = 0; renderPedidos(); }
+});
 $("#t-pedidos").addEventListener("click", (e) => {
   const th = e.target.closest("th[data-ord]");
   if (th) { const k = th.dataset.ord; S.ped.dir = S.ped.ord === k ? -S.ped.dir : (["idade", "parado", "Qtde Volume"].includes(k) ? -1 : 1); S.ped.ord = k; renderPedidos(); }

@@ -21,6 +21,12 @@
   },
   "ordem_canais": ["E-COMMERCE", "LOJAS", "GARANTIA"],
 
+  "_depositos_tipo": "Tipo de material por depósito (painel PA × Peças do Acompanhamento Geral). Depósito fora da lista aparece como 'Outros'.",
+  "depositos_tipo": {
+    "B110": "PA", "B114": "PA", "B413": "PA", "B149": "PA", "B137": "PA",
+    "B130": "Peças", "B412": "Peças", "B416": "Peças"
+  },
+
   "status_cockpit": {
     "1. Importado / Gerar Onda": ["IMPORTADO", "COM CORTE", "AG FORMACAO DE ROMANEIO", "AG FORMACAO DE ROMANEIO ONDA", "AGUARDANDO FORMACAO DE ROMANEIO", "GERADO COM CORTE", "GERADA COM CORTE"],
     "2. Separação Iniciada": ["AG SEPARACAO", "AGUARDANDO SEPARACAO", "SEPARACAO INICIADA"],

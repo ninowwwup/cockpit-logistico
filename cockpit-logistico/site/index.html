@@ -270,13 +270,24 @@
         </div>
       </div>
       <div id="pivots"></div>
-      <section class="plano" aria-labelledby="plano-tit">
-        <div class="plano-topo">
-          <div><h2 id="plano-tit">Plano de ação por canal</h2>
-          <p id="plano-sub">Onde atacar primeiro para voltar a cumprir o prazo de faturamento, com base nos pedidos em aberto desta base.</p></div>
+      <section class="mat" aria-labelledby="mat-tit">
+        <div class="mat-topo">
+          <div><h2 id="mat-tit">Produto Acabado × Peças</h2>
+          <p>Pedidos em aberto separados pelo depósito do WMS, para medir e cobrar cada operação. Clique em qualquer barra, célula ou número para ver os pedidos.</p></div>
+          <div class="mat-ctrl">
+            <div class="seg" id="mat-tipo" role="group" aria-label="Tipo de material"></div>
+            <label class="mat-lbl">Agrupar por <select id="mat-agr"></select></label>
+            <button class="btn" id="mat-copiar">Copiar resumo</button>
+          </div>
         </div>
-        <div id="planos"></div>
-        <details class="plano-metodo"><summary>Como as prioridades são calculadas</summary><div id="plano-metodo"></div></details>
+        <div class="mat-deps" id="mat-deps" role="group" aria-label="Depósitos"></div>
+        <div id="mat-cards" class="mat-cards"></div>
+        <div class="grade mat-grade">
+          <article class="cartao"><header><h2>Fila por etapa</h2><p>Pedidos em aberto em cada etapa. Clique no segmento para ver os pedidos.</p></header><div id="mat-barras"></div></article>
+          <article class="cartao"><header><h2>Idade dos pedidos ainda não faturados</h2><p>Horas desde a data de referência. Clique na faixa para ver os pedidos.</p></header><div id="mat-aging"></div></article>
+        </div>
+        <article class="cartao"><header><h2>Onde está parado</h2><p>Por etapa: pedidos, atrasados e tempo mediano sem movimento (desde o último evento no WMS). Clique para ver os pedidos.</p></header><div id="mat-etapas"></div></article>
+        <article class="cartao"><header><h2>Corte e carga em aberto</h2><p>Corte = status WMS com "CORTE" (falta de saldo, depende de estoque/planejamento). Carga = unidades, SKUs e volumes ainda não faturados, para dimensionar a equipe.</p></header><div id="mat-carga"></div></article>
       </section>
     </section>
 
