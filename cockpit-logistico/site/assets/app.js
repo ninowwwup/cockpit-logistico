@@ -251,7 +251,8 @@ function atualizaFrescor() {
   const rot = { ok: "Base atualizada", atencao: "Base desatualizando", critico: "Base desatualizada" }[nivel];
   const el = $("#frescor");
   el.dataset.nivel = nivel;
-  $("#frescor-titulo").textContent = `WMS · ${CELULAR.matches ? fmtIdade(min).replace("há ", "") : fmtIdade(min)}`;
+  $("#frescor-titulo").textContent = fmtDataHora(S.dash.meta.data_extracao);
+  $("#view-sub").textContent = `Base WMS de ${fmtDataHora(S.dash.meta.data_extracao)}`;
   $("#frescor-rot").textContent = rot;
   el.setAttribute("aria-label", `${rot}, ${fmtIdade(min)}. Ver detalhes`);
   const ult = S.historico.length ? S.historico[S.historico.length - 1] : null;
@@ -262,7 +263,7 @@ function atualizaFrescor() {
   $("#frescor-base").textContent = base;
   $("#frescor-regra").textContent = `Processada em ${fmtDataHora(S.dash.meta.processado_em)}. Verde até ${lim.verde_ate}h, amarelo até ${lim.amarelo_ate}h, vermelho acima disso.`;
   $("#frescor-pop").dataset.nivel = nivel;
-  document.title = `${nivel === "ok" ? "🟢" : nivel === "atencao" ? "🟡" : "🔴"} Cockpit Logístico · ${fmtDataHora(S.dash.meta.data_extracao)}`;
+  document.title = `Cockpit Logístico · ${fmtDataHora(S.dash.meta.data_extracao)}`;
   // app instalado: selo no ícone quando a base está desatualizada (Android/desktop; iOS 16.4+)
   try {
     if (nivel === "critico" && navigator.setAppBadge) navigator.setAppBadge(1);
@@ -298,6 +299,8 @@ $(".abas").onclick = (e) => {
   const b = e.target.closest("button[data-aba]"); if (!b) return;
   S.aba = b.dataset.aba;
   $$(".abas button").forEach((x) => x.setAttribute("aria-selected", x === b));
+  $("#view-titulo").textContent = rotuloAba(b);
+  if (TELA_GAVETA.matches) fechaGaveta();
   $$(".aba").forEach((s) => (s.hidden = s.id !== `aba-${S.aba}`));
   history.replaceState(null, "", `#${S.aba}`);
   render();
@@ -520,17 +523,17 @@ function renderVisao() {
   };
 
   $("#kpis").innerHTML = [
-    kpi({ rotulo: "Em operação", valor: fmt(backlog), hero: true, det: "pedidos nas etapas 1 a 4, ainda não faturados",
+    kpi({ rotulo: "Em operação", valor: fmt(backlog), hero: true, det: "etapas 1 a 4, não faturados",
       delta: ant ? { v: backlog - ant.op, bomSeSobe: false, rot: rotAnt } : null,
-      dica: "Pedidos que já entraram no WMS e ainda não foram faturados (etapas 1 a 4). A variação compara com a base anterior importada." }),
+      dica: "Pedidos no WMS ainda não faturados. Variação contra a base anterior." }),
     kpi({ rotulo: "Atrasados agora", valor: semLista && !T.etapaPrazo.length ? "–" : fmt(atrasados), sev: atrasados > 0 ? "late" : "ok", acao: "atrasados",
       det: `${fmt(emRisco)} em risco · ${fmt(naoFat)} não faturados no total`,
-      dica: "Pedidos não faturados que já passaram do prazo do canal. Em risco: já consumiram 75% do prazo. Clique para abrir a lista." }),
-    kpi({ rotulo: "Faturado aguardando coleta", valor: fmt(coleta), det: "etapa 5 · faturados que a transportadora ainda não coletou",
+      dica: "Não faturados fora do prazo do canal. Em risco: 75% do prazo consumido." }),
+    kpi({ rotulo: "Faturado aguardando coleta", valor: fmt(coleta), det: "etapa 5, sem coleta",
       delta: ant ? { v: coleta - ant.col, bomSeSobe: false, rot: rotAnt } : null,
-      dica: "Pedidos faturados esperando a coleta da transportadora (etapa 5). Detalhe por transportadora na aba Transportadoras." }),
+      dica: "Faturados aguardando a transportadora. Detalhe na aba Transportadoras." }),
     kpi({ rotulo: "Faturados hoje", valor: fmt(totDia("Faturados", T.hoje)), delta: vsOntem("Faturados"),
-      dica: "Pedidos faturados desde 00:00 de hoje. A variação compara com ontem até a mesma hora." }),
+      dica: "Faturados desde 00:00. Variação contra ontem na mesma hora." }),
     kpi({ rotulo: "Expedidos hoje", valor: fmt(totDia("Expedidos", T.hoje)), delta: vsOntem("Expedidos"),
       dica: "Pedidos expedidos desde 00:00 de hoje. A variação compara com ontem até a mesma hora." }),
     kpi({ rotulo: "Faturado no prazo · 7 dias", valor: fmtPct(sla7.pct),
@@ -1199,8 +1202,8 @@ async function copiaMatriz(todas, legendaTab, msgOk, nomeCsv) {
     else await navigator.clipboard.writeText(tsv);
     toast(msgOk);
   } catch {
-    try { await navigator.clipboard.writeText(tsv); toast("Tabela copiada. Cole no Excel (Ctrl+V)."); }
-    catch { baixa(new Blob(["\ufeff" + todas.map((r) => r.join(";")).join("\r\n")], { type: "text/csv" }), nomeCsv); toast("Seu navegador não permitiu copiar; a tabela foi baixada em CSV."); }
+    try { await navigator.clipboard.writeText(tsv); toast("Tabela copiada."); }
+    catch { baixa(new Blob(["\ufeff" + todas.map((r) => r.join(";")).join("\r\n")], { type: "text/csv" }), nomeCsv); toast("Cópia bloqueada. Tabela baixada em CSV."); }
   }
 }
 
@@ -1255,8 +1258,8 @@ const cliquePivot = async (e) => {
   if (b.dataset.copiar) {
     try {
       await navigator.clipboard.write([new ClipboardItem({ "image/png": blobDe(canvasPivot(b.dataset.copiar, modo)) })]);
-      toast("Imagem copiada. É só colar (Ctrl+V) no WhatsApp.");
-    } catch { baixa(await blobDe(canvasPivot(b.dataset.copiar, modo)), nome(b.dataset.copiar)); toast("Seu navegador não permitiu copiar; a imagem foi baixada."); }
+      toast("Imagem copiada.");
+    } catch { baixa(await blobDe(canvasPivot(b.dataset.copiar, modo)), nome(b.dataset.copiar)); toast("Cópia bloqueada. Imagem baixada."); }
   }
 };
 $("#pivots").addEventListener("click", cliquePivot);
@@ -1273,7 +1276,7 @@ $("#btn-msg").onclick = async () => {
   });
   const txt = `Segue status do acompanhamento geral — base de ${fmtDataHora(S.dash.meta.data_extracao)}\n\n${linhasMsg.join("\n")}\n\nPainel: ${location.href.split("#")[0]}`;
   await navigator.clipboard.writeText(txt);
-  toast("Mensagem copiada para colar no WhatsApp.");
+  toast("Mensagem copiada.");
 };
 
 // ============================================================ TRANSPORTADORAS
@@ -1674,7 +1677,7 @@ function renderTransf() {
     ? kpi({ rotulo: "Concluídas × Pendentes", valor: `${fmt(nC)} × ${fmt(nA)}`, det: `saída de mercadorias concluída × aberta (não faturada) · ${fmt(nS)} sem VL06O${periodoVl}` })
     : kpi({ rotulo: "Concluídas × Pendentes", valor: "–", det: "VL06O ainda não importada. Exporte no SAP com o script (Baixar scripts SAP) e use Importar base › VL06O (SAP)" });
   const kFob = kpi({ rotulo: "Transferências FOB", valor: S.sap ? fmt(nFob) : "–", acao: "fob",
-    det: !S.sap ? "sem dados do SAP: importe a ZSD042 ou a VL06O" : "Incoterm da ZSD042, pela Remessa · clique para ver a lista" });
+    det: !S.sap ? "sem dados do SAP: importe a ZSD042 ou a VL06O" : "Incoterm da ZSD042, por remessa" });
   $("#tf-kpis").innerHTML = [
     kpi({ rotulo: "Transferências em aberto", valor: fmt(abertas.length), hero: true, det: `${fmt(op.length)} ainda não faturadas · ${fmt(abertas.length - op.length)} faturadas aguardando coleta` }),
     kSm,
@@ -2380,7 +2383,7 @@ function importar(arquivo, esperado = null) {
         const zsd = m.tipo_sap === "sap_zsd042";
         const nomeEnvio = /\d{13}/.test(arquivo.name) ? m.nomeAnon : `SAP_${zsd ? "ZSD042" : "VL06O"}_${Date.now()}.csv`;
         S.sapLocal = [...S.sapLocal.filter((x) => x.tipo !== m.tipo_sap), { tipo: m.tipo_sap, arquivo, anon: m.anon, nomeAnon: m.nomeAnon, nomeEnvio }];
-        if (!S.dash) { toast(`${zsd ? "ZSD042" : "VL06O"} lida, mas não há base do Acompanhamento Geral (WMS) carregada nem publicada para cruzar. Importe-a em Importar base › Acompanhamento Geral (WMS).`); return; }
+        if (!S.dash) { toast(`${zsd ? "ZSD042" : "VL06O"} lida. Importe a base do WMS para cruzar.`); return; }
         $(`.abas button[data-aba="${zsd ? "sap" : "transf"}"]`).click();
         render();
         toast(`${zsd ? "ZSD042" : "VL06O"} ${arquivo.name} processada em ${nf1.format(m.segundos)} s.`);
@@ -2389,7 +2392,7 @@ function importar(arquivo, esperado = null) {
       if (m.kind === "cubagem") {
         S.cub = JSON.parse(m.cub);
         S.cubLocal = { arquivo, anon: m.anon, nomeAnon: m.nomeAnon };
-        if (!S.dash) return toast("Cubagem lida, mas não há base do Acompanhamento Geral (WMS) carregada nem publicada para cruzar. Importe-a em Importar base › Acompanhamento Geral (WMS).");
+        if (!S.dash) return toast("Cubagem lida. Importe a base do WMS para cruzar.");
         S.sub = "cubagem"; CUB.modo = "cruzado";
         $('.abas button[data-aba="transp"]').click();   // mostra a cubagem na hora (a aba renderiza)
         render();
@@ -2426,14 +2429,6 @@ $("#btn-importar").onclick = (e) => {
   const abrir = $("#imp-menu").hidden;
   if (abrir) $$(".imp-ult").forEach((el) => (el.textContent = ultimaCarga(el.dataset.ult)));
   $("#imp-menu").hidden = !abrir;
-  if (abrir) {   // abre para o lado em que há espaço (o botão pode estar na ponta esquerda quando o cabeçalho quebra linha)
-    const m = $("#imp-menu"), r = $("#imp").getBoundingClientRect();
-    m.style.top = `${Math.round(r.bottom + 8)}px`;   // no celular o menu é fixo, de borda a borda (ver app.css)
-    const sobraEsq = r.right - m.offsetWidth >= 8;
-    m.style.left = sobraEsq ? "auto" : "0"; m.style.right = sobraEsq ? "0" : "auto";
-    if (!sobraEsq) { const x = r.left + m.offsetWidth - (innerWidth - 8); m.style.left = x > 0 ? `${-x}px` : "0"; }
-    if (innerWidth <= 760) { m.style.left = "12px"; m.style.right = "12px"; } else m.style.top = "";
-  }
   $("#btn-importar").setAttribute("aria-expanded", String(abrir));
 };
 $$(".imp-item").forEach((b) => (b.onclick = () => {
@@ -2507,11 +2502,11 @@ async function aplicaLinkEquipe() {
   // o link só vale para o repositório que serve este site: um link de outro repositório é ignorado (o token
   // nunca é gravado nem testado contra um repositório que não seja o deste painel)
   const cfg = CockpitEquipe.decodificar(payload, repoDaOrigem());
-  if (!cfg.ok) return toast(cfg.erro || "Link da equipe inválido — peça um novo link");
-  if (!(await validaTokenRepo(cfg.repo, cfg.token))) return toast("Link da equipe inválido ou expirado — peça um novo link");
+  if (!cfg.ok) return toast(cfg.erro || "Link da equipe inválido.");
+  if (!(await validaTokenRepo(cfg.repo, cfg.token))) return toast("Link da equipe inválido ou expirado.");
   guardarToken(cfg.repo, cfg.token);
   atualizaPubConfig();
-  toast("Este notebook está configurado para publicar para o time ✓");
+  toast("Publicação configurada neste computador.");
 }
 
 function atualizaPubConfig() {
@@ -2540,7 +2535,7 @@ $("#pub-gerar-link").onclick = async () => {
 };
 $("#pub-remover").onclick = () => {
   if (!confirm("Remover a configuração deste notebook? Para publicar de novo será preciso abrir o link da equipe.")) return;
-  removerToken(); atualizaPubConfig(); toast("Configuração removida deste notebook.");
+  removerToken(); atualizaPubConfig(); toast("Configuração removida.");
 };
 // envia uma base crua (já sem dados pessoais) para cockpit-logistico/data/entrada/ do branch `dados` (onde vivem os
 // dados gerados; main fica só com código). Depois de todas as bases, marcaFila grava um marcador em main, que dispara
@@ -2729,17 +2724,42 @@ $("#frescor-atualizar").onclick = async () => {
   setTimeout(() => f.classList.remove("girando"), 400);
   toast(d ? `Base de ${fmtDataHora(d.meta.data_extracao)} carregada${S.offline ? " (sem conexão)" : ""}.` : "Não foi possível buscar a base agora.");
 };
-// menu "⋯" (telas estreitas): repassa o clique para os botões originais
-function fechaMais() { $("#mais-menu").hidden = true; $("#btn-mais").setAttribute("aria-expanded", "false"); }
-$("#btn-mais").onclick = (e) => {
-  e.stopPropagation();
-  const abrir = $("#mais-menu").hidden;
-  $("#mais-menu").hidden = !abrir;
-  $("#btn-mais").setAttribute("aria-expanded", String(abrir));
+// ============================================================ menu lateral
+const TELA_GAVETA = matchMedia("(max-width: 900px)");
+function rotuloAba(b) { return b.querySelector(".lbl").textContent; }
+function ajustaDicasMenu() {
+  const recolhida = document.documentElement.classList.contains("side-recolhida") && !TELA_GAVETA.matches;
+  $$(".side .abas button, .side .side-btn, .side .frescor").forEach((b) => {
+    const l = b.querySelector(".lbl");
+    if (recolhida && l) b.title = l.textContent.trim(); else b.removeAttribute("title");
+  });
+}
+function fechaGaveta() { document.documentElement.classList.remove("nav-aberta"); $("#scrim").hidden = true; $("#btn-menu").setAttribute("aria-expanded", "false"); }
+$("#btn-menu").onclick = () => {
+  const r = document.documentElement;
+  if (TELA_GAVETA.matches) {
+    const abrir = !r.classList.contains("nav-aberta");
+    r.classList.toggle("nav-aberta", abrir); $("#scrim").hidden = !abrir;
+    $("#btn-menu").setAttribute("aria-expanded", String(abrir));
+    return;
+  }
+  const recolher = !r.classList.contains("side-recolhida");
+  r.classList.toggle("side-recolhida", recolher);
+  $("#btn-menu").setAttribute("aria-expanded", String(!recolher));
+  $("#btn-menu").setAttribute("aria-label", recolher ? "Expandir menu" : "Recolher menu");
+  try { localStorage.setItem("cockpit-side", recolher ? "recolhida" : "aberta"); } catch {}
+  ajustaDicasMenu();
+  clearTimeout(tResize); tResize = setTimeout(render, 240);
 };
-$$("#mais-menu [data-alvo]").forEach((b) => (b.onclick = () => { fechaMais(); document.getElementById(b.dataset.alvo).click(); }));
-document.addEventListener("click", (e) => { if (!e.target.closest("#mais")) fechaMais(); });
-document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("#mais-menu").hidden) { fechaMais(); $("#btn-mais").focus(); } });
+$("#scrim").onclick = fechaGaveta;
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && document.documentElement.classList.contains("nav-aberta")) fechaGaveta(); });
+TELA_GAVETA.addEventListener("change", () => { fechaGaveta(); ajustaDicasMenu(); });
+(() => {
+  let v = null; try { v = localStorage.getItem("cockpit-side"); } catch {}
+  if (v === "recolhida") { document.documentElement.classList.add("side-recolhida"); $("#btn-menu").setAttribute("aria-label", "Expandir menu"); }
+  $("#btn-menu").setAttribute("aria-expanded", String(!TELA_GAVETA.matches && v !== "recolhida"));
+  ajustaDicasMenu();
+})();
 // voltar ao app confere na hora se há base nova
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) return;
@@ -2759,7 +2779,7 @@ $("#btn-instalar").onclick = async () => {
   if (outcome === "accepted") $("#btn-instalar").hidden = true;
   pedidoInstalacao = null;
 };
-addEventListener("appinstalled", () => { $("#btn-instalar").hidden = true; toast("Cockpit instalado. Ele fica junto dos seus apps."); });
+addEventListener("appinstalled", () => { $("#btn-instalar").hidden = true; toast("Cockpit instalado."); });
 // iPhone/iPad: não existe botão de instalar; mostramos a dica uma vez
 (function dicaIOS() {
   const ios = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
@@ -2789,7 +2809,7 @@ if ("serviceWorker" in navigator && window.isSecureContext) {
   navigator.serviceWorker.addEventListener("controllerchange", () => {
     if (recarregou || !haviaControlador) return;
     if (temLocal()) {
-      toast("Painel atualizado. Recarregue quando terminar de publicar a base importada (senão ela se perde).",
+      toast("Nova versão disponível. Publique a base importada antes de recarregar.",
         { rot: "Recarregar agora", fn: () => { recarregou = true; location.reload(); } });
       return;
     }

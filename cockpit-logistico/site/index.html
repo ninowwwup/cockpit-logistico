@@ -4,13 +4,13 @@
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-wK3BBmueqMG+EpRVgz0PdWAygIKRZfD5PYW6CFj2dJU=' 'wasm-unsafe-eval' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self' https://api.github.com https://raw.githubusercontent.com https://cdn.jsdelivr.net; worker-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Cockpit Logístico · Acompanhamento Geral</title>
-<meta name="description" content="Acompanhamento Geral da operação (Senior WMS): pedidos por etapa, aging, transportadoras e histórico de bases.">
+<title>Cockpit Logístico</title>
+<meta name="description" content="Pedidos por etapa, atrasos, faturamento e expedição da operação logística (WMS e SAP).">
 <meta property="og:type" content="website">
 <meta property="og:locale" content="pt_BR">
 <meta property="og:site_name" content="Cockpit Logístico">
-<meta property="og:title" content="Cockpit Logístico · Visão gerencial">
-<meta property="og:description" content="Acompanhamento da operação logística (WMS + SAP): pedidos em operação, atrasos, faturamento e expedição em um só painel.">
+<meta property="og:title" content="Cockpit Logístico">
+<meta property="og:description" content="Pedidos por etapa, atrasos, faturamento e expedição da operação logística (WMS e SAP).">
 <meta property="og:url" content="https://ninowwwup.github.io/cockpit-logistico/">
 <meta property="og:image" content="https://ninowwwup.github.io/cockpit-logistico/og/cockpit-og.jpg">
 <meta property="og:image:type" content="image/jpeg">
@@ -19,7 +19,7 @@
 <meta property="og:image:alt" content="Visão gerencial do Cockpit Logístico com os indicadores da operação">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Cockpit Logístico · Visão gerencial">
-<meta name="twitter:description" content="Acompanhamento da operação logística (WMS + SAP): pedidos em operação, atrasos, faturamento e expedição em um só painel.">
+<meta name="twitter:description" content="Pedidos por etapa, atrasos, faturamento e expedição da operação logística (WMS e SAP).">
 <meta name="twitter:image" content="https://ninowwwup.github.io/cockpit-logistico/og/cockpit-og.jpg">
 <meta name="theme-color" content="#0A2F6E">
 <meta name="color-scheme" content="light dark">
@@ -31,9 +31,6 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Cockpit">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fira+Sans:wght@400;500;600;700&display=swap">
 <link rel="stylesheet" href="assets/app.css">
 <script>
   // aplica o tema antes de pintar (evita "piscar" claro → escuro)
@@ -47,88 +44,120 @@
 <body>
 <div class="viz-root" id="app">
 
-  <header class="topo">
-    <div class="marca">
-      <img class="logo" src="icons/logo.svg" alt="" width="36" height="36">
-      <div>
-        <h1>Cockpit Logístico</h1>
-        <p class="sub">Senior WMS</p>
-      </div>
+  <div class="shell">
+  <aside class="side" id="side" aria-label="Navegação principal">
+    <div class="side-marca">
+      <img class="logo" src="icons/logo.svg" alt="" width="32" height="32">
+      <div class="marca-txt"><strong>Cockpit</strong><span>Logístico</span></div>
     </div>
 
-    <div class="frescor-wrap">
-      <button class="frescor" id="frescor" type="button" aria-live="polite" aria-haspopup="true" aria-expanded="false" aria-controls="frescor-pop" title="Situação da base do WMS: clique para ver os detalhes">
-        <span class="frescor-ponto" aria-hidden="true"></span>
-        <strong id="frescor-titulo">Carregando…</strong>
+    <nav class="abas" role="tablist" aria-label="Seções do painel" aria-orientation="vertical">
+      <button role="tab" data-aba="visao" aria-selected="true">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V11m6 9V4m6 16v-6m4 6H2"/></svg><span class="lbl">Visão gerencial</span>
       </button>
-      <div class="frescor-pop" id="frescor-pop" role="dialog" aria-label="Situação da base do WMS" hidden>
-        <strong id="frescor-rot"></strong>
-        <span id="frescor-detalhe"></span>
-        <span id="frescor-base"></span>
-        <small id="frescor-regra"></small>
-        <button type="button" class="btn" id="frescor-atualizar">Atualizar agora</button>
-      </div>
-    </div>
+      <button role="tab" data-aba="acomp">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M9 9v11M15 9v11"/></svg><span class="lbl">Acompanhamento</span>
+      </button>
+      <button role="tab" data-aba="wms">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h13"/><circle cx="19" cy="12" r="1.6"/></svg><span class="lbl">Status WMS</span>
+      </button>
+      <button role="tab" data-aba="transp">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 6h11v10H2zM13 9h4.5L21 12.5V16h-8"/><circle cx="6.5" cy="17.5" r="1.8"/><circle cx="17" cy="17.5" r="1.8"/></svg><span class="lbl">Transportadoras</span>
+      </button>
+      <button role="tab" data-aba="pedidos">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7.5 12 3l8 4.5v9L12 21l-8-4.5zM4 7.5l8 4.5 8-4.5M12 12v9"/></svg><span class="lbl">Pedidos em aberto</span>
+      </button>
+      <button role="tab" data-aba="transf">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h13m0 0-3.5-3.5M17 8l-3.5 3.5M20 16H7m0 0 3.5-3.5M7 16l3.5 3.5"/></svg><span class="lbl">Transferências</span>
+      </button>
+      <span class="side-sep" role="presentation"></span>
+      <button role="tab" data-aba="sap">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16v12H4zM4 10h16M9 10v8"/><path d="M15 14h2"/></svg><span class="lbl">Integração SAP</span>
+      </button>
+      <button role="tab" data-aba="qualidade">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg><span class="lbl">Qualidade e histórico</span>
+      </button>
+    </nav>
 
-    <div class="acoes">
-      <button class="btn btn-vidro btn-sec" id="btn-instalar" hidden title="Instalar o Cockpit como app" aria-label="Instalar app">
-        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v9m0 0-3.5-3.5M10 12l3.5-3.5M4 14v2.5h12V14"/></svg>
-        <span>Instalar app</span>
-      </button>
+    <div class="side-pe">
+      <div class="frescor-wrap">
+        <button class="frescor" id="frescor" type="button" aria-live="polite" aria-haspopup="true" aria-expanded="false" aria-controls="frescor-pop">
+          <span class="frescor-ponto" aria-hidden="true"></span>
+          <span class="lbl"><small>Base WMS</small><strong id="frescor-titulo">Carregando…</strong></span>
+        </button>
+        <div class="frescor-pop" id="frescor-pop" role="dialog" aria-label="Situação da base do WMS" hidden>
+          <strong id="frescor-rot"></strong>
+          <span id="frescor-detalhe"></span>
+          <span id="frescor-base"></span>
+          <small id="frescor-regra"></small>
+          <button type="button" class="btn" id="frescor-atualizar">Atualizar agora</button>
+        </div>
+      </div>
       <div class="imp so-desktop" id="imp">
-        <button type="button" class="btn btn-claro btn-prim" id="btn-importar" aria-haspopup="true" aria-expanded="false" aria-controls="imp-menu" title="Escolha qual base importar: Acompanhamento Geral ou Cubagem (Senior WMS), ZSD042 ou VL06O (SAP). Também dá para arrastar o arquivo para a página.">
+        <button type="button" class="side-btn" id="btn-importar" aria-haspopup="true" aria-expanded="false" aria-controls="imp-menu" aria-label="Importar base">
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 13V4m0 0L6.5 7.5M10 4l3.5 3.5M4 14v2.5h12V14"/></svg>
-          <span>Importar base</span>
-          <svg class="imp-seta" viewBox="0 0 20 20" aria-hidden="true"><path d="m6 8 4 4 4-4"/></svg>
+          <span class="lbl">Importar base</span>
         </button>
         <div class="imp-menu" id="imp-menu" role="menu" aria-label="Importar base" hidden>
           <button type="button" role="menuitem" class="imp-item" data-tipo="base" data-accept=".csv,.txt,.gz,.xlsx">
             <strong>Acompanhamento Geral (WMS)</strong>
-            <span class="imp-desc">Base principal do Senior WMS: pedidos, status e prazos. Aceita .csv, .xlsx ou .gz.</span>
+            <span class="imp-desc">.csv, .xlsx ou .gz</span>
             <span class="imp-ult" data-ult="base"></span>
           </button>
           <button type="button" role="menuitem" class="imp-item" data-tipo="cubagem" data-accept=".csv,.txt,.gz">
             <strong>Cubagem (WMS)</strong>
-            <span class="imp-desc">Exportação “Acompanhamento Saída por Nota Fiscal” (m³), cruzada com o Acompanhamento Geral. Aceita .csv ou .gz.</span>
+            <span class="imp-desc">Saída por nota fiscal (m³). .csv ou .gz</span>
             <span class="imp-ult" data-ult="cubagem"></span>
           </button>
           <button type="button" role="menuitem" class="imp-item" data-tipo="sap_zsd042" data-accept=".csv,.xlsx,.gz">
             <strong>ZSD042 (SAP)</strong>
-            <span class="imp-desc">Remessas pendentes de integração e bloqueadas, cruzadas com o Acompanhamento Geral. Aceita .xlsx, .csv ou .gz.</span>
+            <span class="imp-desc">Remessas pendentes e bloqueadas. .xlsx, .csv ou .gz</span>
             <span class="imp-ult" data-ult="sap_zsd042"></span>
           </button>
           <button type="button" role="menuitem" class="imp-item" data-tipo="sap_vl06o" data-accept=".csv,.xlsx,.gz">
             <strong>VL06O (SAP)</strong>
-            <span class="imp-desc">Destino e conclusão das remessas (transferências), cruzadas com o Acompanhamento Geral. Aceita .xlsx, .csv ou .gz.</span>
+            <span class="imp-desc">Destino das remessas de transferência. .xlsx, .csv ou .gz</span>
             <span class="imp-ult" data-ult="sap_vl06o"></span>
           </button>
         </div>
         <input type="file" id="arquivo" hidden>
       </div>
-      <a class="btn btn-vidro btn-sec so-desktop" id="btn-scripts-sap" href="#" title="Scripts SAP: baixar os scripts (ZSD042 e VL06O) e ver as instruções" aria-label="Scripts SAP">
+      <a class="side-btn so-desktop" id="btn-scripts-sap" href="#" aria-label="Scripts SAP">
         <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 5 3 10l4 5M13 5l4 5-4 5"/></svg>
-        <span>Scripts SAP</span>
+        <span class="lbl">Scripts SAP</span>
       </a>
-      <button class="btn btn-vidro btn-sec so-desktop" id="btn-baixar" title="Base tratada: baixar a base tratada (.csv)" aria-label="Base tratada">
+      <button class="side-btn so-desktop" id="btn-baixar" aria-label="Baixar base tratada">
         <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v9m0 0-3.5-3.5M10 13l3.5-3.5M4 14v2.5h12V14"/></svg>
-        <span>Base tratada</span>
+        <span class="lbl">Base tratada (.csv)</span>
       </button>
-      <div class="mais so-desktop" id="mais">
-        <button type="button" class="btn btn-vidro btn-icone" id="btn-mais" aria-haspopup="true" aria-expanded="false" aria-controls="mais-menu" title="Mais ações" aria-label="Mais ações">
-          <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="4.5" cy="10" r="1.2"/><circle cx="10" cy="10" r="1.2"/><circle cx="15.5" cy="10" r="1.2"/></svg>
-        </button>
-        <div class="imp-menu mais-menu" id="mais-menu" role="menu" aria-label="Mais ações" hidden>
-          <button type="button" role="menuitem" class="imp-item" data-alvo="btn-scripts-sap"><strong>Scripts SAP</strong></button>
-          <button type="button" role="menuitem" class="imp-item" data-alvo="btn-baixar"><strong>Base tratada</strong></button>
-        </div>
-      </div>
-      <button class="btn btn-vidro btn-icone" id="btn-tema" title="Alternar tema claro/escuro" aria-label="Alternar tema claro/escuro">
+      <button class="side-btn" id="btn-instalar" hidden aria-label="Instalar app">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="5" y="2.5" width="10" height="15" rx="2"/><path d="M9 15h2"/></svg>
+        <span class="lbl">Instalar app</span>
+      </button>
+      <button class="side-btn" id="btn-tema" aria-label="Alternar tema claro/escuro">
         <svg class="ico-lua" viewBox="0 0 20 20" aria-hidden="true"><path d="M15.5 12.6A6.5 6.5 0 0 1 7.4 4.5a6.5 6.5 0 1 0 8.1 8.1z"/></svg>
         <svg class="ico-sol" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.4"/><path d="M10 2.5v1.8M10 15.7v1.8M2.5 10h1.8M15.7 10h1.8M4.7 4.7l1.3 1.3M14 14l1.3 1.3M4.7 15.3 6 14M14 6l1.3-1.3"/></svg>
+        <span class="lbl">Tema</span>
       </button>
     </div>
-  </header>
+  </aside>
+  <div class="scrim" id="scrim" hidden></div>
 
+  <div class="principal">
+  <header class="topbar">
+    <button type="button" class="hamburger" id="btn-menu" aria-controls="side" aria-expanded="true" aria-label="Recolher menu">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5.5h14M3 10h14M3 14.5h14"/></svg>
+    </button>
+    <div class="view-tit">
+      <h1 id="view-titulo">Visão gerencial</h1>
+      <p id="view-sub"></p>
+    </div>
+    <div class="filtros">
+      <div class="seg" id="f-canal" role="group" aria-label="Canal"></div>
+      <label class="sel"><span>Centro</span><select id="f-centro"></select></label>
+      <label class="sel"><span>Depósito</span><select id="f-deposito"></select></label>
+    </div>
+  </header>
   <div class="faixa faixa-local so-desktop" id="faixa-local" hidden>
     <div><strong>Visualização local.</strong> <span id="faixa-local-texto"></span></div>
     <div class="faixa-acoes">
@@ -155,39 +184,6 @@
     <button class="btn btn-icone" id="btn-ios-fechar" aria-label="Fechar aviso">✕</button>
   </div>
 
-  <nav class="barra">
-    <div class="abas" role="tablist" aria-label="Seções do painel">
-      <button role="tab" data-aba="visao" aria-selected="true">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V11m6 9V4m6 16v-6m4 6H2"/></svg><span>Visão gerencial</span><span class="curto">Visão</span>
-      </button>
-      <button role="tab" data-aba="acomp">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M9 9v11M15 9v11"/></svg><span>Acompanhamento Geral</span><span class="curto">Dinâmicas</span>
-      </button>
-      <button role="tab" data-aba="wms">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h13"/><circle cx="19" cy="12" r="1.6"/></svg><span>Status WMS</span><span class="curto">WMS</span>
-      </button>
-      <button role="tab" data-aba="transp">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 6h11v10H2zM13 9h4.5L21 12.5V16h-8"/><circle cx="6.5" cy="17.5" r="1.8"/><circle cx="17" cy="17.5" r="1.8"/></svg><span>Transportadoras</span><span class="curto">Transp.</span>
-      </button>
-      <button role="tab" data-aba="pedidos">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7.5 12 3l8 4.5v9L12 21l-8-4.5zM4 7.5l8 4.5 8-4.5M12 12v9"/></svg><span>Pedidos em aberto</span><span class="curto">Pedidos</span>
-      </button>
-      <button role="tab" data-aba="transf">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h13m0 0-3.5-3.5M17 8l-3.5 3.5M20 16H7m0 0 3.5-3.5M7 16l3.5 3.5"/></svg><span>Transferências</span><span class="curto">Transf.</span>
-      </button>
-      <button role="tab" data-aba="sap">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16v12H4zM4 10h16M9 10v8"/><path d="M15 14h2"/></svg><span>Integração SAP</span><span class="curto">SAP</span>
-      </button>
-      <button role="tab" data-aba="qualidade">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg><span>Qualidade &amp; histórico</span><span class="curto">Histórico</span>
-      </button>
-    </div>
-    <div class="filtros">
-      <div class="seg" id="f-canal" role="group" aria-label="Canal"></div>
-      <label class="sel"><span>Centro</span><select id="f-centro"></select></label>
-      <label class="sel"><span>Depósito</span><select id="f-deposito"></select></label>
-    </div>
-  </nav>
 
   <main id="conteudo">
     <section class="aba" id="aba-visao">
@@ -198,10 +194,10 @@
       </div>
 
       <section class="secao" aria-labelledby="sec-urg">
-        <div class="secao-cab"><h2 class="secao-tit" id="sec-urg">Onde está a urgência</h2><p class="secao-sub">Pedidos ainda em operação, pelo prazo de faturamento de cada canal</p></div>
+        <div class="secao-cab"><h2 class="secao-tit" id="sec-urg">Atrasos por canal</h2><p class="secao-sub">Pedidos em operação pelo prazo de faturamento do canal</p></div>
         <article class="cartao" id="c-etapas">
           <header class="com-ctrl">
-            <div><h2>Pedidos em aberto por etapa</h2><p id="g-etapas-sub">Etapas 1 a 5 · clique numa etapa ou num selo para ver os pedidos</p></div>
+            <div><h2>Pedidos em aberto por etapa</h2><p id="g-etapas-sub">Etapas 1 a 5</p></div>
             <div class="seg ordem" id="etapas-ordem" role="group" aria-label="Ordem das etapas">
               <button type="button" data-ordem="fluxo" aria-pressed="true" title="Etapas na ordem do processo">Fluxo</button>
               <button type="button" data-ordem="urgencia" aria-pressed="false" title="Etapas com mais pedidos atrasados primeiro">Urgência</button>
@@ -211,7 +207,7 @@
           <div id="g-etapas"></div>
         </article>
         <article class="cartao" id="c-mudou" hidden>
-          <header><h2>O que mudou desde a base anterior</h2><p id="mudou-sub"></p></header>
+          <header><h2>Variação vs. base anterior</h2><p id="mudou-sub"></p></header>
           <div class="mudou" id="mudou-chips"></div>
           <details class="transicoes">
             <summary>Para onde foram os pedidos entre as duas bases</summary>
@@ -222,7 +218,7 @@
       </section>
 
       <section class="secao" aria-labelledby="sec-tend">
-        <div class="secao-cab"><h2 class="secao-tit" id="sec-tend">Tendências</h2><p class="secao-sub">Ritmo da operação e cumprimento do prazo</p></div>
+        <div class="secao-cab"><h2 class="secao-tit" id="sec-tend">Histórico</h2><p class="secao-sub">Volume diário e cumprimento do prazo</p></div>
         <div class="grade">
           <article class="cartao">
             <header><h2>Fluxo diário</h2><p id="g-fluxo-sub">Pedidos por dia de evento</p></header>
@@ -263,7 +259,7 @@
 
     <section class="aba" id="aba-acomp" hidden>
       <div class="acomp-topo">
-        <p>Mesma dinâmica enviada nos grupos: <b>pedidos de venda</b> por <b title="E-commerce: Emitido em (sem hora, conta de 00:00 do dia) · Lojas e Garantia: Cadastrada em">data de referência</b> e status, sem expedidos e cancelados. <span class="nota">Data de referência (E-com: emissão · Lojas/Garantia: cadastro).</span></p>
+        <p>Pedidos de venda por data de referência e etapa, sem expedidos e cancelados. <span class="nota">Data de referência: emissão no E-commerce, cadastro em Lojas e Garantia.</span></p>
         <div class="acomp-acoes">
           <button class="btn" id="btn-msg">Copiar mensagem</button>
           <button class="btn so-desktop" id="btn-png-todos">Baixar imagens</button>
@@ -273,7 +269,7 @@
       <section class="mat" aria-labelledby="mat-tit">
         <div class="mat-topo">
           <div><h2 id="mat-tit">Produto Acabado × Peças</h2>
-          <p>Pedidos em aberto separados pelo depósito do WMS, para medir e cobrar cada operação. Clique em qualquer barra, célula ou número para ver os pedidos.</p></div>
+          <p>Pedidos em aberto por depósito do WMS.</p></div>
           <div class="mat-ctrl">
             <div class="seg" id="mat-tipo" role="group" aria-label="Tipo de material"></div>
             <label class="mat-lbl">Agrupar por <select id="mat-agr"></select></label>
@@ -283,17 +279,17 @@
         <div class="mat-deps" id="mat-deps" role="group" aria-label="Depósitos"></div>
         <div id="mat-cards" class="mat-cards"></div>
         <div class="grade mat-grade">
-          <article class="cartao"><header><h2>Fila por etapa</h2><p>Pedidos em aberto em cada etapa. Clique no segmento para ver os pedidos.</p></header><div id="mat-barras"></div></article>
-          <article class="cartao"><header><h2>Idade dos pedidos ainda não faturados</h2><p>Horas desde a data de referência. Clique na faixa para ver os pedidos.</p></header><div id="mat-aging"></div></article>
+          <article class="cartao"><header><h2>Fila por etapa</h2><p>Pedidos em aberto em cada etapa</p></header><div id="mat-barras"></div></article>
+          <article class="cartao"><header><h2>Idade dos não faturados</h2><p>Horas desde a data de referência</p></header><div id="mat-aging"></div></article>
         </div>
-        <article class="cartao"><header><h2>Onde está parado</h2><p>Por etapa: pedidos, atrasados e tempo mediano sem movimento (desde o último evento no WMS). Clique para ver os pedidos.</p></header><div id="mat-etapas"></div></article>
+        <article class="cartao"><header><h2>Tempo por etapa</h2><p>Pedidos, atrasados e tempo mediano desde o último evento no WMS</p></header><div id="mat-etapas"></div></article>
         <article class="cartao"><header><h2>Corte e carga em aberto</h2><p>Corte = status WMS com "CORTE" (falta de saldo, depende de estoque/planejamento). Carga = unidades, SKUs e volumes ainda não faturados, para dimensionar a equipe.</p></header><div id="mat-carga"></div></article>
       </section>
     </section>
 
     <section class="aba" id="aba-wms" hidden>
       <div class="acomp-topo">
-        <p>Mesma dinâmica do Acompanhamento Geral, aberta pelos <b>status do Senior WMS</b>: o passo a passo de cada etapa, sem expedidos e cancelados. O número acima de cada coluna é a etapa do Cockpit a que o status pertence.</p>
+        <p>Pedidos por status do Senior WMS, sem expedidos e cancelados. O número acima de cada coluna indica a etapa do Cockpit.</p>
       </div>
       <div id="pivots-wms"></div>
     </section>
@@ -308,7 +304,7 @@
       </div>
       <div id="transp-desempenho">
       <article class="cartao">
-        <header><h2>Faturado aguardando coleta</h2><p>Por transportadora · clique numa barra para ver os pedidos</p></header>
+        <header><h2>Faturado aguardando coleta</h2><p>Por transportadora</p></header>
         <div class="grafico" id="g-transp"></div>
       </article>
       <article class="cartao" id="c-coleta">
@@ -318,7 +314,7 @@
         <div id="t-coleta"></div>
       </article>
       <article class="cartao">
-        <header><h2>Desempenho por transportadora</h2><p>Aguardando coleta agora e expedições dos últimos 7 dias · clique numa linha para ver os pedidos</p></header>
+        <header><h2>Desempenho por transportadora</h2><p>Aguardando coleta e expedições dos últimos 7 dias</p></header>
         <div id="t-transp"></div>
       </article>
       <article class="cartao">
@@ -454,6 +450,8 @@
   </main>
 
   <footer class="rodape" id="rodape"></footer>
+  </div>
+  </div>
 
   <div class="soltar" id="soltar" hidden><div>Solte a exportação do Senior WMS (Acompanhamento Geral ou cubagem) ou do SAP (ZSD042, VL06O) aqui</div></div>
 
@@ -461,7 +459,7 @@
     <div class="caixa">
       <h2 id="prog-titulo">Processando base</h2>
       <ol id="prog-passos"></ol>
-      <p class="nota" id="prog-nota">O tratamento roda no seu navegador, com o mesmo código Python (pandas) usado na publicação oficial.</p>
+      <p class="nota" id="prog-nota">O arquivo é processado neste navegador.</p>
     </div>
   </div>
 
@@ -512,7 +510,7 @@
     <form method="dialog">
       <h2 id="scripts-sap-titulo">Scripts SAP</h2>
       <p class="nota">Com o SAP aberto e logado, baixe o script, dê dois cliques, informe as datas e o arquivo é salvo em <code>Documentos\Cockpit_SAP</code>. Depois use <b>Importar base</b> (<b>ZSD042 (SAP)</b> ou <b>VL06O (SAP)</b>) e <b>Publicar para o time</b>.</p>
-      <p class="nota">Se o navegador bloquear o download do .vbs, clique em 'Manter'/'Manter assim mesmo' na barra de downloads.</p>
+      <p class="nota">Se o navegador bloquear o .vbs, escolha Manter na barra de downloads.</p>
       <p><a class="btn" href="scripts_sap/Extrair_ZSD042.vbs" download>Baixar Extrair_ZSD042.vbs</a>
          <a class="btn" href="scripts_sap/Extrair_VL06O.vbs" download>Baixar Extrair_VL06O.vbs</a></p>
       <pre class="leiame-sap" id="scripts-sap-leiame" tabindex="0">Carregando…</pre>
