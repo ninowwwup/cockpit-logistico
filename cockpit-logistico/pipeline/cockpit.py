@@ -330,12 +330,37 @@ _COLUNAS_TIPO = {
 }
 
 
+# Navegantes (CD B127) tem motor e aba próprios (navegantes/): a ZSD042/ZSD039 só de lá não entra em Minas Gerais.
+# A VL06O NÃO é conferida: a de MG traz linhas B127 legitimamente.
+CENTRO_NAVEGANTES = "B127"
+MSG_NAVEGANTES = f"Esta base é de Navegantes (centro {CENTRO_NAVEGANTES}): importe pela aba Navegantes."
+_COLUNAS_NAVEGANTES = ({"REMESSA", "TIPO DE LISTA", "CANAL DISTRIBUICAO", "CENTRO"},    # ZSD042
+                       {"DOC EXPED", "NO DA DT", "CENTRO"})                             # ZSD039
+
+
+def eh_base_navegantes(conteudo: bytes, nome_arquivo: str = "") -> bool:
+    """ZSD042 ou ZSD039 em que TODAS as linhas com Centro são de Navegantes (a mista continua aceita)."""
+    try:
+        cols = _ler_tabela(conteudo, nome_arquivo, so_cabecalho=True).columns
+        nomes = {normalizar_texto(c) for c in cols}
+        if not any(assinatura <= nomes for assinatura in _COLUNAS_NAVEGANTES):
+            return False
+        df = _ler_tabela(conteudo, nome_arquivo)
+        centro = df[_achar_col(df, ["Centro"])].dropna().astype(str).str.strip().str.upper()
+        centros = set(centro) - {""}
+    except Exception:
+        return False   # deixa o leitor da base dar a mensagem de erro
+    return centros == {CENTRO_NAVEGANTES}
+
+
 def validar_tipo(conteudo: bytes, nome_arquivo: str, esperado: str) -> tuple[str, str | None]:
     """Confere se o arquivo É a base escolhida no botão de importação (mesma detecção por colunas).
     Devolve (tipo_detectado, mensagem_de_erro); mensagem None = arquivo correto, pode importar."""
     if esperado not in NOMES_TIPO:
         raise ValueError(f"Tipo de base desconhecido: {esperado}")
     detectado = detectar_tipo(conteudo, nome_arquivo)
+    if eh_base_navegantes(conteudo, nome_arquivo):
+        return detectado, MSG_NAVEGANTES
     if detectado == esperado:
         return detectado, None
     if detectado == "base":

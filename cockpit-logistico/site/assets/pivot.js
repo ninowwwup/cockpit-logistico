@@ -21,21 +21,23 @@ function sapHtml(c, canal, link) {
 }
 
 /* o: { canal, p: { st, etapas?, linhas: [{d, v}], totCol, total, deps }, hoje: "AAAA-MM-DD", cadastro: bool,
-        baseTxt, modo = "cockpit", acoes = "" (HTML dos botões do título), sap: {pend, bloq} | null, sapLink: bool } */
+        baseTxt, modo = "cockpit", acoes = "" (HTML dos botões do título), sap: {pend, bloq} | null, sapLink: bool }
+   Opcionais (Navegantes): fmt(valor), rot(d) = rótulo da linha, canto = 1º cabeçalho, dica, totalRotulo, vazio, rodape. */
 function secaoHtml(o) {
   const { canal: c, p } = o, modo = o.modo || "cockpit";
+  const f = o.fmt || fmt, dica = o.dica ?? DICA_REF;
   const maxCel = Math.max(1, ...p.linhas.flatMap((l) => l.v));
   const heat = (v) => (v ? `style="background: rgba(var(--heat), ${(0.06 + 0.32 * (v / maxCel)).toFixed(3)})"` : "");
   const th = (s, i) => p.etapas ? `<th class="th-wms"><small>etapa ${p.etapas[i]}</small>${esc(s)}</th>` : `<th>${esc(s)}</th>`;
   return `<section class="pivot" data-canal="${esc(c)}" data-modo="${esc(modo)}">
-      <div class="pivot-titulo"><h2>${esc(c)}<span class="total">${fmt(p.total)} em aberto</span></h2>${o.acoes || ""}</div>
+      <div class="pivot-titulo"><h2>${esc(c)}<span class="total">${f(p.total)} ${esc(o.totalRotulo ?? "em aberto")}</span></h2>${o.acoes || ""}</div>
       ${p.linhas.length ? `<div class="tabela-wrap"><table>
-        <thead><tr><th title="${esc(DICA_REF)}">DATA ${fmtDiaLongo(o.hoje)}</th>${p.st.map(th).join("")}<th>Total Geral</th></tr></thead>
-        <tbody>${p.linhas.map((l) => `<tr><td>${fmtDiaCurto(l.d)}</td>${l.v.map((v) => `<td class="cel" ${heat(v)}>${v ? fmt(v) : ""}</td>`).join("")}<td class="tot">${fmt(l.v.reduce((a, b) => a + b, 0))}</td></tr>`).join("")}
-        <tr class="tot"><td>Total Geral</td>${p.totCol.map((v) => `<td>${fmt(v)}</td>`).join("")}<td>${fmt(p.total)}</td></tr></tbody>
-      </table></div>` : `<div class="vazio">Nenhum pedido em aberto neste canal.</div>`}
+        <thead><tr><th title="${esc(dica)}">${o.canto != null ? esc(o.canto) : `DATA ${fmtDiaLongo(o.hoje)}`}</th>${p.st.map(th).join("")}<th>Total Geral</th></tr></thead>
+        <tbody>${p.linhas.map((l) => `<tr><td>${o.rot ? esc(o.rot(l.d)) : fmtDiaCurto(l.d)}</td>${l.v.map((v) => `<td class="cel" ${heat(v)}>${v ? f(v) : ""}</td>`).join("")}<td class="tot">${f(l.v.reduce((a, b) => a + b, 0))}</td></tr>`).join("")}
+        <tr class="tot"><td>Total Geral</td>${p.totCol.map((v) => `<td>${f(v)}</td>`).join("")}<td>${f(p.total)}</td></tr></tbody>
+      </table></div>` : `<div class="vazio">${esc(o.vazio || "Nenhum pedido em aberto neste canal.")}</div>`}
       ${modo === "cockpit" && o.sap ? sapHtml(o.sap, c, o.sapLink) : ""}
-      <div class="pivot-rodape">Depósitos: ${p.deps.map(esc).join(", ") || "–"} · <span title="${esc(DICA_REF)}">data de referência = ${o.cadastro ? "Cadastrada em" : "Emitido em (sem hora, conta de 00:00)"}</span> · base extraída em ${esc(o.baseTxt)}</div>
+      <div class="pivot-rodape">${o.rodape != null ? esc(o.rodape) : `Depósitos: ${p.deps.map(esc).join(", ") || "–"} · <span title="${esc(DICA_REF)}">data de referência = ${o.cadastro ? "Cadastrada em" : "Emitido em (sem hora, conta de 00:00)"}</span> · base extraída em ${esc(o.baseTxt)}`}</div>
     </section>`;
 }
 

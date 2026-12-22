@@ -252,7 +252,7 @@ function atualizaFrescor() {
   const el = $("#frescor");
   el.dataset.nivel = nivel;
   $("#frescor-titulo").textContent = fmtDataHora(S.dash.meta.data_extracao);
-  $("#view-sub").textContent = `Base WMS de ${fmtDataHora(S.dash.meta.data_extracao)}`;
+  if (S.aba !== "navegantes") $("#view-sub").textContent = `Base WMS de ${fmtDataHora(S.dash.meta.data_extracao)}`;
   $("#frescor-rot").textContent = rot;
   el.setAttribute("aria-label", `${rot}, ${fmtIdade(min)}. Ver detalhes`);
   const ult = S.historico.length ? S.historico[S.historico.length - 1] : null;
@@ -295,6 +295,7 @@ $("#f-centro").onchange = (e) => { S.filtros.centro = e.target.value; montaFiltr
 $("#f-deposito").onchange = (e) => { S.filtros.deposito = e.target.value; render(); };
 
 // ============================================================ abas
+const TXT_SOLTAR = $("#soltar div").textContent;
 $(".abas").onclick = (e) => {
   const b = e.target.closest("button[data-aba]"); if (!b) return;
   S.aba = b.dataset.aba;
@@ -302,6 +303,10 @@ $(".abas").onclick = (e) => {
   $("#view-titulo").textContent = rotuloAba(b);
   if (TELA_GAVETA.matches) fechaGaveta();
   $$(".aba").forEach((s) => (s.hidden = s.id !== `aba-${S.aba}`));
+  const nv = S.aba === "navegantes";                 // Navegantes tem filtros e base próprios
+  $(".filtros").hidden = nv;
+  if (nv) $("#view-sub").textContent = "";
+  $("#soltar div").textContent = nv ? "Solte as bases de Navegantes (ZSD042, ZSD039) aqui" : TXT_SOLTAR;
   history.replaceState(null, "", `#${S.aba}`);
   render();
 };
@@ -2272,18 +2277,25 @@ function renderRegrasBases() {
 }
 
 // ============================================================ render geral
-function render() {
-  if (!S.dash) return;
-  atualizaFrescor();
-  $("#f-canal").hidden = S.aba === "transf"; // transferências não têm canal
-  $("#f-centro").closest("label").hidden = $("#f-deposito").closest("label").hidden = S.aba === "sap"; // centro/depósito do SAP não são os do WMS
-  ({ visao: renderVisao, acomp: renderAcomp, wms: renderWms, transp: renderTransp, pedidos: renderPedidos, transf: renderTransf, sap: renderSap, qualidade: renderQualidade })[S.aba]();
+function atualizaFaixaLocal() {
   const locais = [];
   if (S.origem === "local") locais.push(`${S.local.nome} (extraída em ${fmtDataHora(S.dash.meta.data_extracao)})`);
   if (S.cubLocal && S.cub) locais.push(`a cubagem ${S.cubLocal.arquivo.name} (extraída em ${fmtDataHora(S.cub.meta.data_extracao)})`);
   S.sapLocal.forEach((x) => locais.push(`a ${x.tipo === "sap_zsd042" ? "ZSD042" : "VL06O"} ${x.arquivo.name}`));
+  locais.push(...CockpitNavegantes.locais());
   $("#faixa-local").hidden = !locais.length;
   if (locais.length) $("#faixa-local-texto").textContent = ` Você está vendo ${locais.join(" e ")}. Ainda não ${locais.length > 1 ? "estão publicadas" : "está publicada"} para o time.`;
+}
+function render() {
+  const nv = S.aba === "navegantes";
+  if (nv) CockpitNavegantes.render();
+  $("#rodape").hidden = nv;
+  atualizaFaixaLocal();
+  if (!S.dash) return;
+  atualizaFrescor();
+  $("#f-canal").hidden = S.aba === "transf"; // transferências não têm canal
+  $("#f-centro").closest("label").hidden = $("#f-deposito").closest("label").hidden = S.aba === "sap"; // centro/depósito do SAP não são os do WMS
+  if (!nv) ({ visao: renderVisao, acomp: renderAcomp, wms: renderWms, transp: renderTransp, pedidos: renderPedidos, transf: renderTransf, sap: renderSap, qualidade: renderQualidade })[S.aba]();
   atualizaSeloCub();
   atualizaSeloSap();
   avisosPipeline();
@@ -2444,8 +2456,8 @@ let arrasto = 0;
 addEventListener("dragenter", (e) => { if (!MODO_CONSULTA() && [...e.dataTransfer.types].includes("Files")) { arrasto++; $("#soltar").hidden = false; } });
 addEventListener("dragleave", () => { if (--arrasto <= 0) { arrasto = 0; $("#soltar").hidden = true; } });
 addEventListener("dragover", (e) => e.preventDefault());
-addEventListener("drop", (e) => { e.preventDefault(); arrasto = 0; $("#soltar").hidden = true; importar(e.dataTransfer.files[0]); });
-$("#btn-voltar").onclick = () => carregaPublicado();
+addEventListener("drop", (e) => { e.preventDefault(); arrasto = 0; $("#soltar").hidden = true; if (S.aba === "navegantes") CockpitNavegantes.importar([...e.dataTransfer.files]); else importar(e.dataTransfer.files[0]); });
+$("#btn-voltar").onclick = () => { CockpitNavegantes.descarta(); carregaPublicado(); };
 
 // ============================================================ PUBLICAÇÃO (GitHub Contents API)
 // repositório que serve ESTE site (https://dono.github.io/repo/ -> dono/repo); vazio fora do GitHub Pages
@@ -2522,7 +2534,7 @@ $("#btn-publicar").onclick = () => {
   $("#pub-manual").open = false;
   $("#pub-erro").hidden = true;
   atualizaPubConfig();
-  $("#pub-resumo").textContent = `Será enviado: ${envios().map((x) => x.rot).join(" e ")}.`;
+  $("#pub-resumo").textContent = `Será enviado: ${[...envios(), ...CockpitNavegantes.envios()].map((x) => x.rot).join(" e ")}.`;
   $("#dlg-publicar").showModal();
 };
 $("#pub-gerar-link").onclick = async () => {
@@ -2556,9 +2568,9 @@ async function gravaNoGitHub(repo, token, { caminho, branch, content, message })
   }
   return r;
 }
-async function enviaAoGitHub(repo, token, { bytes, nome, msg }) {
+async function enviaAoGitHub(repo, token, { bytes, nome, msg, pasta = "cockpit-logistico/data/entrada/" }) {
   const gz = await new Response(new Blob([bytes]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer();
-  const r = await gravaNoGitHub(repo, token, { caminho: `cockpit-logistico/data/entrada/${nomeSeguro(nome)}.gz`,
+  const r = await gravaNoGitHub(repo, token, { caminho: `${pasta}${nomeSeguro(nome)}.gz`,
     branch: BRANCH_DADOS, content: b64DeBuffer(gz), message: msg });
   if (!r.ok) {
     // 404 com token válido (lê o repositório e tem escrita) = o branch `dados` ainda não foi criado
@@ -2568,9 +2580,9 @@ async function enviaAoGitHub(repo, token, { bytes, nome, msg }) {
   }
 }
 // marcador minúsculo em main (cockpit-logistico/data/fila/ultimo_envio.json): o push dispara a Action.
-async function marcaFila(repo, token, nomes) {
+async function marcaFila(repo, token, nomes, caminho = "cockpit-logistico/data/fila/ultimo_envio.json") {
   const corpo = JSON.stringify({ enviado_em: new Date().toISOString(), arquivos: nomes }, null, 1) + "\n";
-  const r = await gravaNoGitHub(repo, token, { caminho: "cockpit-logistico/data/fila/ultimo_envio.json", branch: BRANCH_CODIGO,
+  const r = await gravaNoGitHub(repo, token, { caminho, branch: BRANCH_CODIGO,
     content: b64DeBuffer(new TextEncoder().encode(corpo).buffer), message: `Envio de base: ${nomes.join(", ")}` });
   if (!r.ok) throw new Error(r.status === 401 ? "Token inválido ou expirado." : `Bases enviadas, mas o GitHub recusou o aviso de processamento (${r.status}). Tente publicar de novo.`);
 }
@@ -2591,11 +2603,17 @@ $("#form-publicar").addEventListener("submit", async (e) => {
     const extMain = S.origem === "local" ? S.dash.meta.data_extracao : null;
     const principal = extMain ? { nome: semGz(S.local.nomeAnon), desde: Date.now() } : null;
     const extCub = S.cubLocal && S.cub ? S.cub.meta.data_extracao : null;
+    const nvt = CockpitNavegantes.envios();
     for (const x of lista) await enviaAoGitHub(repo, token, x);   // base crua com os dados pessoais esvaziados (repositório público)
-    await marcaFila(repo, token, lista.map((x) => `${nomeSeguro(x.nome)}.gz`));   // dispara a Action (em main)
+    for (const x of nvt) await enviaAoGitHub(repo, token, x);
+    // marcadores (disparam a Action em main) só depois de todas as bases; cada lado tem o seu
+    const nomes = (l) => l.map((x) => `${nomeSeguro(x.nome)}.gz`);
+    if (lista.length) await marcaFila(repo, token, nomes(lista));
+    if (nvt.length) await marcaFila(repo, token, nomes(nvt), "cockpit-logistico/data/fila/ultimo_envio_navegantes.json");
     $("#dlg-publicar").close();
     avisoPublicacao("ok", "Publicado para todos ✓ — o painel do time atualiza em ~2 min");
-    aguardaPublicacao(repo, extMain, extCub, S.sapLocal.map((x) => x.nomeEnvio), principal);
+    aguardaPublicacao(repo, extMain, extCub, S.sapLocal.map((x) => x.nomeEnvio), principal,
+      nvt.length ? nvt.map((x) => [x.tipo, x.extracao]) : null);
   } catch (err) {
     $("#pub-erro").textContent = err.message; $("#pub-erro").hidden = false;
   } finally { btn.disabled = false; btn.textContent = "Enviar base"; }
@@ -2621,7 +2639,7 @@ $("#faixa-publicado-fechar").onclick = () => { $("#faixa-publicado").hidden = tr
 const PUB_INTERVALO_MS = 30000, PUB_MAX_TENTATIVAS = 10;
 let tPub = null;
 const semGz = (n) => nomeSeguro(n || "").replace(/\.gz$/i, "");
-function aguardaPublicacao(repo, extMain, extCub, sapNomes = [], principal = null) {
+function aguardaPublicacao(repo, extMain, extCub, sapNomes = [], principal = null, nvt = null) {
   clearInterval(tPub);
   let n = 0;
   tPub = setInterval(async () => {
@@ -2636,9 +2654,11 @@ function aguardaPublicacao(repo, extMain, extCub, sapNomes = [], principal = nul
     const sapOk = !sapNomes.length || (s && sapNomes.map(nomeSeguro).every((nm) => [s.meta.zsd042 && s.meta.zsd042.arquivo, s.meta.vl06o && s.meta.vl06o.arquivo].includes(nm)));
     // base principal publicada: o versao.json traz o arquivo enviado OU um processamento posterior ao envio
     const mainOk = !extMain || (v && principal && (semGz(v.arquivo) === principal.nome || (dtBR(v.processado_em) || 0) > principal.desde));
-    if (mainOk && (!extCub || (c && c.meta.data_extracao >= extCub)) && sapOk) {
+    const nv = nvt ? await CockpitNavegantes.versao() : null;
+    const nvtOk = !nvt || (nv && nvt.every(([tipo, ext]) => String(nv[tipo] || "").slice(0, 16) >= ext.slice(0, 16)));
+    if (mainOk && (!extCub || (c && c.meta.data_extracao >= extCub)) && sapOk && nvtOk) {
       clearInterval(tPub);
-      avisoPublicacao("ok", "Painel do time atualizado ✓", { rot: "Ver versão publicada", fn: () => { $("#faixa-publicado").hidden = true; carregaPublicado(); } });
+      avisoPublicacao("ok", "Painel do time atualizado ✓", { rot: "Ver versão publicada", fn: () => { $("#faixa-publicado").hidden = true; if (nvt) CockpitNavegantes.descarta(); carregaPublicado(); } });
     }
   }, PUB_INTERVALO_MS);
 }
@@ -2803,7 +2823,7 @@ if ("serviceWorker" in navigator && window.isSecureContext) {
     setInterval(() => reg.update().catch(() => {}), 30 * 60 * 1000);
   }).catch(() => {});
   // recarregar descarta o que foi importado e ainda não publicado: nesse caso pergunta, nunca recarrega sozinho
-  const temLocal = () => S.origem === "local" || !!S.cubLocal || S.sapLocal.length > 0;
+  const temLocal = () => S.origem === "local" || !!S.cubLocal || S.sapLocal.length > 0 || CockpitNavegantes.temLocal();
   const haviaControlador = !!navigator.serviceWorker.controller;   // 1ª instalação (claim) não é atualização
   let recarregou = false;
   navigator.serviceWorker.addEventListener("controllerchange", () => {
@@ -2823,6 +2843,10 @@ function abaDoHash() {
   if (b && a !== S.aba) b.click();
 }
 addEventListener("hashchange", abaDoHash);
+CockpitNavegantes.iniciar({
+  toast, baixaCsv, progresso, consulta: MODO_CONSULTA, ativa: () => S.aba === "navegantes", aoMudar: render,
+  fimProgresso: () => { $("#progresso").hidden = true; },
+});
 aplicaLinkEquipe();   // antes de abaDoHash: tira #equipe=... da barra de endereço e preserva a aba (#transf)
 abaDoHash();
 carregaPublicado();

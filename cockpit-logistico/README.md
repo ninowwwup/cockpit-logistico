@@ -4,7 +4,7 @@ Painel gerencial publicado no GitHub Pages. A cada nova exportação do Senior W
 
 **Painel:** https://ninowwwup.github.io/cockpit-logistico/
 
-**Link da diretoria:** https://ninowwwup.github.io/cockpit-logistico/dashboard/ — só as tabelas do Acompanhamento Geral por canal (E-commerce, Lojas e Garantia), sem plano de ação, abas nem botões. Lê `data/painel_diretoria.json` (somente totais, sem pedidos), gerado pelo `processar.py` junto com `versao.json`, e se atualiza sozinha quando sai base nova.
+**Link da diretoria:** https://ninowwwup.github.io/cockpit-logistico/dashboard/ — só as tabelas do Acompanhamento Geral por canal (E-commerce, Lojas e Garantia), **sem os faturados** (descontados sempre, inclusive dos totais), sem plano de ação, abas nem botões. Lê `data/painel_diretoria.json` (somente totais, sem pedidos), gerado pelo `processar.py` junto com `versao.json`, e se atualiza sozinha quando sai base nova.
 
 ## Como atualizar o painel
 
@@ -103,6 +103,16 @@ Leitura da manhã em três blocos: **KPIs** que pedem ação (em operação, atr
 - **Regras de tratamento e cruzamento das bases** (aba *Qualidade & histórico*): blocos recolhíveis gerados de `regras.json` e das contagens de qualidade (nada fixo no código): base WMS (centro/depósito/tipo, regra do canal, exclusões, duplicados, status WMS → Cockpit, data de referência e prazos, anonimização), ZSD042 ↔ WMS (chave, canal, situações, divergência de canal), VL06O ↔ WMS (St.mov.mercadorias, Data SM, transferências, FOB, centro) e cubagem ↔ WMS (pedido → NF), com a versão das regras e a data do processamento.
 - **Tempo de integração SAP → WMS por canal** (aba *Integração SAP*): horas da criação da remessa na ZSD042 (data + hora) ao `Cadastrada em` do pedido no WMS, só para remessas nas duas bases. Por canal e centro do SAP: remessas, mediana, p90 e % acima de `sap.integracao_alvo_horas` (4 h). Tempos negativos ficam fora e são contados como **inconsistentes** (aba *Qualidade*). Cobre só a janela da extração da ZSD042. Fonte: `zsd042.integracao` no `sap.json`.
 - **Transferências: planejado × realizado** (aba *Transferências*): remessas da VL06O por dia da `Data SM` (planejada) — concluídas (C), abertas (A) e **atrasadas** (Data SM antes do dia da extração da VL06O e ainda A) — em barras empilhadas, e tabela por centro da VL06O (o destino de *Por origem*) com **% de aderência** = concluídas ÷ remessas com Data SM até hoje. Botão para ver toda a VL06O ou só as transferências do WMS (O PROPRIO). Fonte: `vl06o_plano` no `sap.json`. Como a VL06O é extraída por uma faixa de *Data SM* que costuma começar no dia da extração, quase não aparecem atrasadas: para medi-las, extraia a VL06O incluindo dias anteriores.
+
+## Navegantes (CD B127)
+
+Aba própria, com motor separado em `navegantes/` (regras em `navegantes/regras.json`): mudar algo lá não reprocessa Minas Gerais, e uma falha em um lado não impede o outro de publicar.
+
+- **Bases:** `ZSD042` (foto das remessas ainda não faturadas: a mais recente substitui) e `ZSD039` (notas emitidas, acumuladas por remessa). Só aceitam o centro B127; a importação de Minas Gerais recusa ZSD042/ZSD039 só de Navegantes.
+- **Status:** *Em Operação* (na ZSD042, sem nota), *Aguardando Lestra* (nota sem nº da DT) e *Faturado* (com DT). A nota vence a foto. Remessa que sumiu da ZSD042 sem nota fica *em transição* (fora dos totais, por até 7 dias). `O PROPRIO` (transferência) fica fora dos totais.
+- **Arquivos:** entrada em `data/navegantes/entrada/NVT_ZSD0xx_<epoch ms>.csv.gz`, disparo por `data/fila/ultimo_envio_navegantes.json`; publica `navegantes.json`, `painel_navegantes.json` (gerência, faturado dos últimos 7 dias), `versao_navegantes.json` e o estado `navegantes_*.csv.gz`.
+- **Retenção:** bases cruas 7 dias; notas com lestra 90 dias pela emissão; sem lestra não expiram.
+- **Privacidade:** lista branca por base; cliente, cidade, nota fiscal e documentos não são guardados (remessa, valor e nº da DT ficam).
 
 ## Regras de tratamento (`config/regras.json`)
 

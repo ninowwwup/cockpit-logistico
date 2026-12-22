@@ -6,12 +6,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex, nofollow">
 <title>Cockpit Logístico · Acompanhamento Geral</title>
-<meta name="description" content="Acompanhamento Geral da operação logística: pedidos em aberto por canal e etapa.">
+<meta name="description" content="Operação logística antes do faturamento (MG) e remessas do CD Navegantes.">
 <meta property="og:type" content="website">
 <meta property="og:locale" content="pt_BR">
 <meta property="og:site_name" content="Cockpit Logístico">
 <meta property="og:title" content="Cockpit Logístico · Acompanhamento Geral">
-<meta property="og:description" content="Pedidos em aberto por canal e etapa da operação logística, atualizado a cada base do WMS.">
+<meta property="og:description" content="Pedidos a faturar por canal e etapa (MG) e remessas do CD Navegantes, atualizado a cada base.">
 <meta property="og:url" content="https://ninowwwup.github.io/cockpit-logistico/dashboard/">
 <meta property="og:image" content="https://ninowwwup.github.io/cockpit-logistico/og/cockpit-og.jpg">
 <meta property="og:image:type" content="image/jpeg">
@@ -34,18 +34,27 @@
   .dir-cab { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px 24px; flex-wrap: wrap; }
   .dir-cab h2 { font-size: 22px; letter-spacing: -.01em; }
   .dir-cab p { color: var(--text-secondary); font-size: 13.5px; margin-top: 2px; }
-  .dir-base { display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; color: #fff; }
+  .dir-base { display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--text-primary); }
   .dir-base .frescor-ponto { background: #3ee05a; box-shadow: 0 0 0 3px rgba(62,224,90,.25); }
   .dir-base[data-off="1"] .frescor-ponto { background: var(--warning); box-shadow: 0 0 0 3px rgba(251,179,21,.28); }
-  #dir-canais { display: grid; gap: 16px; }
+  #dir-canais, #nvt-corpo { display: grid; gap: 16px; }
   .dir-aviso { color: var(--text-secondary); padding: 40px 0; text-align: center; }
   .dir-nota { color: var(--text-secondary); font-size: 12px; }
-  .topo { position: static; }
+  .topo { display: flex; align-items: center; gap: 14px; padding: 12px 24px; background: var(--surface-1); border-bottom: 1px solid var(--border); }
+  .topo .marca { display: flex; align-items: center; gap: 12px; margin-right: auto; }
+  .topo h1 { font-size: 17px; line-height: 1.2; }
+  .topo .sub { color: var(--text-secondary); font-size: 12.5px; }
+  .dir-abas { justify-self: start; }
+  .dir-abas button[aria-selected="true"] { background: var(--surface-1); color: var(--text-primary); box-shadow: var(--shadow); font-weight: 600; }
+  [role="tabpanel"] { display: grid; gap: 16px; }
+  .dir-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .dir-alerta { border-left: 3px solid var(--warning); padding: 6px 10px; font-weight: 600; }
   @media (max-width: 760px) {
     .dir-main { padding: 14px 12px 28px; }
     .dir-cab h2 { font-size: 19px; }
     .topo { padding: calc(8px + env(safe-area-inset-top)) 12px 8px; }
     .dir-base span.longo { display: none; }
+    .dir-kpis { grid-template-columns: minmax(0, 1fr); }
   }
 </style>
 <script>
@@ -76,15 +85,28 @@
   </header>
 
   <main class="dir-main">
+    <div class="seg dir-abas" id="dir-abas" role="tablist" aria-label="Operação">
+      <button type="button" role="tab" id="tab-mg" data-aba="mg" aria-controls="painel-mg" aria-selected="true">MG</button>
+      <button type="button" role="tab" id="tab-nvt" data-aba="navegantes" aria-controls="painel-nvt" aria-selected="false" tabindex="-1">Navegantes</button>
+    </div>
+    <div id="painel-mg" role="tabpanel" aria-labelledby="tab-mg">
     <div class="dir-cab">
       <div>
         <h2>Pedidos em aberto por canal</h2>
-        <p>Por data de referência e etapa do processo, do pedido importado ao faturado</p>
+        <p>Por data de referência e etapa do processo, do pedido importado ao faturamento</p>
       </div>
       <div class="seg" id="dir-chips" role="group" aria-label="Canal" hidden></div>
     </div>
     <div id="dir-canais"><div class="dir-aviso">Carregando…</div></div>
     <p class="dir-nota" id="dir-nota"></p>
+    </div>
+    <div id="painel-nvt" role="tabpanel" aria-labelledby="tab-nvt" hidden>
+      <div class="dir-cab">
+        <div><h2>CD Navegantes</h2><p id="nvt-contexto"></p></div>
+      </div>
+      <div id="nvt-corpo"><div class="dir-aviso">Carregando…</div></div>
+      <p class="dir-nota" id="nvt-nota"></p>
+    </div>
   </main>
 
 </div>

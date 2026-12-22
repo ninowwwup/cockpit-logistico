@@ -151,7 +151,7 @@ def escrever_versao(dados: Path) -> dict:
 
 def escrever_painel_diretoria(dados: Path) -> dict | None:
     """Grava data/publicado/painel_diretoria.json: só o Acompanhamento Geral por canal (data de referência x status),
-    agregado, mais a contagem SAP (pendentes/bloqueadas) quando há sap.json. É o que a página /dashboard/ (link da
+    SEM os faturados (status "5."), agregado, mais a contagem SAP (pendentes/bloqueadas) quando há sap.json. É o que a página /dashboard/ (link da
     diretoria) lê no lugar do dashboard.json, que traz a lista de pedidos. Sem pedido, remessa, cliente ou transportadora.
     Devolve o conteúdo, ou None se não há dashboard publicado."""
     arq = dados / "publicado" / "dashboard.json"
@@ -161,7 +161,8 @@ def escrever_painel_diretoria(dados: Path) -> dict | None:
     m, regras = dash["meta"], dash["regras"]
     ac = dash["acompanhamento"]
     ci = {c: i for i, c in enumerate(ac["cols"])}
-    status = list(regras["status_no_acompanhamento"])
+    # a gerência não vê faturado: sai antes do cálculo (colunas, totais por dia, totais e datas só com faturado)
+    status = [s for s in regras["status_no_acompanhamento"] if not s.startswith("5.")]
     refs = regras.get("data_referencia_por_canal") or {}
     sap = None
     sap_arq = dados / "publicado" / "sap.json"
@@ -269,6 +270,8 @@ def processar_arquivo(caminho: Path, regras: dict, dados: Path) -> dict:
     qualquer outra vai para o fluxo do Acompanhamento Geral."""
     conteudo = caminho.read_bytes()
     nome = caminho.name
+    if cockpit.eh_base_navegantes(conteudo, nome):
+        raise ValueError(cockpit.MSG_NAVEGANTES)
     tipo = cockpit.detectar_tipo(conteudo, nome)
     if tipo == "cubagem":
         return processar_cubagem_arquivo(caminho, regras, dados)
@@ -693,7 +696,8 @@ def versao_site() -> str:
     publicados: publicar uma base nova não muda a versão (e não pede "Nova versão" no painel)."""
     h = hashlib.sha256()
     arqs = sorted(p for p in (RAIZ / "site").rglob("*") if p.is_file()) + sorted((RAIZ / "pipeline").glob("*.py")) \
-        + [RAIZ / "config" / "regras.json"]
+        + [RAIZ / "config" / "regras.json"] \
+        + sorted((RAIZ / "navegantes").glob("*.py")) + [RAIZ / "navegantes" / "regras.json"]
     for f in arqs:
         h.update(f.relative_to(RAIZ).as_posix().encode() + b"\0" + f.read_bytes().replace(b"\r\n", b"\n") + b"\0")
     return h.hexdigest()[:12]
@@ -706,6 +710,8 @@ def build_site(destino: Path, dados: Path):
     (destino / "py").mkdir(exist_ok=True)
     shutil.copy(RAIZ / "pipeline" / "cockpit.py", destino / "py" / "cockpit.py")
     shutil.copy(RAIZ / "config" / "regras.json", destino / "py" / "regras.json")
+    shutil.copy(RAIZ / "navegantes" / "navegantes.py", destino / "py" / "navegantes.py")
+    shutil.copy(RAIZ / "navegantes" / "regras.json", destino / "py" / "navegantes.json")
     if (dados / "publicado").exists():
         shutil.copytree(dados / "publicado", destino / "data", dirs_exist_ok=True)
     (destino / ".nojekyll").write_text("")
@@ -717,14 +723,14 @@ def build_site(destino: Path, dados: Path):
     idx = destino / "index.html"
     if idx.exists():
         html = idx.read_text("utf-8")
-        for asset in ("assets/app.css", "assets/app.js", "assets/equipe.js", "assets/pivot.js"):
+        for asset in ("assets/app.css", "assets/app.js", "assets/equipe.js", "assets/pivot.js", "assets/navegantes.js"):
             html = html.replace(f'"{asset}"', f'"{asset}?v={v}"')
         idx.write_bytes(html.encode("utf-8"))   # LF sempre: o hash da CSP do script inline depende dos bytes
     # página da diretoria (/dashboard/): mesmos assets, caminho relativo à pasta
     dash_html = destino / "dashboard" / "index.html"
     if dash_html.exists():
         html = dash_html.read_text("utf-8")
-        for asset in ("assets/app.css", "assets/pivot.js", "assets/dashboard.js"):
+        for asset in ("assets/app.css", "assets/pivot.js", "assets/dashboard.js", "assets/navegantes.js"):
             html = html.replace(f'"../{asset}"', f'"../{asset}?v={v}"')
         dash_html.write_bytes(html.encode("utf-8"))
     try:
@@ -733,6 +739,19 @@ def build_site(destino: Path, dados: Path):
     except Exception as e:  # noqa: BLE001
         print(f"⚠ ícones PNG não gerados: {e}")
     print(f"✔ site montado em {destino} (versão {v})")
+
+
+def processar_navegantes(dados: Path, ler_entrada: bool = True, manter_entrada: bool = False) -> int:
+    """Motor de Navegantes (pasta navegantes/), isolado: nada que falhe lá impede Minas Gerais de publicar.
+    Devolve quantos arquivos foram rejeitados."""
+    try:
+        if str(RAIZ / "navegantes") not in sys.path:
+            sys.path.append(str(RAIZ / "navegantes"))
+        import processar_nvt
+        return processar_nvt.processar(dados, registrar_rejeicao, ler_entrada, manter_entrada)
+    except Exception as e:  # noqa: BLE001
+        print(f"::warning::Navegantes não foi processado: {_motivo(e)}")
+        return 0
 
 
 def main():
@@ -758,6 +777,9 @@ def main():
         p for p in Path(a.entrada).glob("*") if p.is_file() and not p.name.startswith(".")
         and p.suffix.lower() in (".csv", ".gz", ".xlsx", ".txt"))
 
+    # antes de MG: um arquivo ruim de Navegantes já entra nos avisos; --arquivo processa só o que foi pedido
+    erros_nvt = processar_navegantes(dados, ler_entrada=not a.arquivo, manter_entrada=a.manter_entrada)
+
     erros_hist: list = []
     if a.reprocessar_se_mudou and not a.reprocessar_tudo and precisa_reprocessar(dados, regras):
         print("↻ regras ou pipeline mudaram desde a última publicação: reprocessando o histórico")
@@ -772,7 +794,7 @@ def main():
             arquivos = [ult]
             a.manter_entrada = True
 
-    erros = 0
+    erros = erros_nvt
     for arq in arquivos:
         try:
             processar_arquivo(arq, regras, dados)

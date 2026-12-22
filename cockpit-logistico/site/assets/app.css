@@ -797,3 +797,30 @@ table.heat .tot { width: 46px; text-align: right; color: var(--text-primary); fo
 .kpi.clicavel:hover .valor, button.kpi:hover .valor,
 .etapa-nome:hover b, table.tmix td[data-t]:hover, tr.clicavel:hover td:first-child { text-decoration: underline; text-underline-offset: 3px; }
 tr.clicavel:hover td { background: var(--surface-2); }
+
+/* ------------------------------------------------ Navegantes */
+.nv-tit { font-size: 14px; color: var(--text-primary); }
+.nv-corpo { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr); }
+.nv-corpo[hidden] { display: none; }
+.nv-avisos { margin: 0; }
+.nv-avisos:empty { display: none; }
+.nv-filtros { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+.nv-filtros select { max-width: 220px; }
+.nv-datas { display: inline-flex; gap: 6px; flex-wrap: wrap; }
+.nv-datas input { height: 34px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-1); color: var(--text-primary); font: inherit; font-size: 13.5px; padding: 0 9px; }
+.nv-check { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--text-secondary); }
+.nv-kpis { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+#nv-pivot td[data-st] { cursor: pointer; }
+#nv-pivot td[data-st]:hover { text-decoration: underline; }
+#nv-pivot td[data-st]:focus-visible { outline-offset: -2px; }
+.nv-rolagem { max-height: 420px; }
+.nv-numeros { display: flex; gap: 32px; flex-wrap: wrap; }
+.nv-numeros b { display: block; font-size: 28px; font-weight: 600; }
+.nv-numeros span { font-size: 12.5px; color: var(--text-secondary); }
+.nv-ord { background: none; border: 0; padding: 0; font: inherit; color: inherit; cursor: pointer; }
+@media (max-width: 1240px) { .nv-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 760px) {
+  .nv-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .nv-filtros .sel, .nv-filtros select { max-width: none; }
+  .nv-filtros .sel { flex: 1 1 100%; }
+}

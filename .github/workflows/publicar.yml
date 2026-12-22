@@ -15,6 +15,7 @@ on:
       - "cockpit-logistico/site/**"
       - "cockpit-logistico/pipeline/**"
       - "cockpit-logistico/config/**"
+      - "cockpit-logistico/navegantes/**"
       - ".github/workflows/**"
   workflow_dispatch:
     inputs:
@@ -114,7 +115,7 @@ jobs:
           # sem entrada/ (já processada) nem fila/ (o marcador fica em main).
           arvore_dados() {
             rm -f "$INDICE"
-            GIT_INDEX_FILE="$INDICE" git -C "$TOPO" add -f -- cockpit-logistico/data ':(exclude)cockpit-logistico/data/entrada' ':(exclude)cockpit-logistico/data/fila'
+            GIT_INDEX_FILE="$INDICE" git -C "$TOPO" add -f -- cockpit-logistico/data ':(exclude)cockpit-logistico/data/entrada' ':(exclude)cockpit-logistico/data/navegantes/entrada' ':(exclude)cockpit-logistico/data/fila'
             GIT_INDEX_FILE="$INDICE" git -C "$TOPO" write-tree
           }
 
@@ -122,7 +123,7 @@ jobs:
             trazer_dados
             mkdir -p data/entrada && cp "$RUNNER_TEMP"/entrada-raiz/* data/entrada/ 2>/dev/null || true   # [monorepo]
             processar
-            if [ -z "$(find "$TOPO/cockpit-logistico/data" -type f -not -path '*/entrada/*' -not -path '*/fila/*' -print -quit)" ]; then
+            if [ -z "$(find "$TOPO/cockpit-logistico/data" -type f -not -path '*/entrada/*' -not -path '*/navegantes/entrada/*' -not -path '*/fila/*' -print -quit)" ]; then
               echo "::error::Nada em cockpit-logistico/data depois de processar: não substituo o branch dados por um vazio."
               exit 1
             fi

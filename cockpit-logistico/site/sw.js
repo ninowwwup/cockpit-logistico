@@ -12,7 +12,7 @@ const CACHE_FONTES = "cockpit-fontes";
 
 const APP = [
   "./", "index.html", "manifest.webmanifest",
-  `assets/app.css?v=${VERSAO}`, `assets/app.js?v=${VERSAO}`, `assets/equipe.js?v=${VERSAO}`, `assets/pivot.js?v=${VERSAO}`,
+  `assets/app.css?v=${VERSAO}`, `assets/app.js?v=${VERSAO}`, `assets/equipe.js?v=${VERSAO}`, `assets/pivot.js?v=${VERSAO}`, `assets/navegantes.js?v=${VERSAO}`,
   "icons/logo.svg", "icons/favicon.svg", "icons/favicon-32.png",
   "icons/icon-192.png", "icons/icon-512.png", "icons/apple-touch-icon.png",
 ];

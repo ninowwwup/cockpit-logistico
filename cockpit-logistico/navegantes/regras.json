@@ -1,0 +1,18 @@
+{
+  "versao": 1,
+  "centro": "B127",
+  "depositos": ["B110", "B149"],
+  "status": ["1. Em Operação", "2. Aguardando Lestra", "3. Faturado"],
+  "colunas_publicaveis": {
+    "zsd042": ["Remessa", "Tipo de Lista", "Data de criação", "Criado em", "Hora da criação", "Canal distribuição",
+               "Preço crédito", "Nome.1", "Transportadora", "Material", "Qtd.remessa", "Região", "Centro", "Depósito"],
+    "zsd039": ["Centro", "Doc. Exped.", "Nº da DT", "Hora de emissão NF-e", "DT Emissão", "Valor",
+               "Nome do Agente de Frete", "DT Doc. Exped.", "Depós.", "Qtd. Volumes", "UF Destino"]
+  },
+  "_apelidos_transportadora": "Nome como vem na base -> nome único. Hoje a ZSD039 e a ZSD042 escrevem os nomes igual.",
+  "apelidos_transportadora": {},
+  "transportadoras_excluidas": ["O PROPRIO"],
+  "horas_defasagem": 2,
+  "dias_faturado_painel": 7,
+  "retencao": {"dias_brutas": 7, "dias_notas": 90, "dias_transicao": 7}
+}

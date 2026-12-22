@@ -14,6 +14,7 @@ on:
       - "site/**"
       - "pipeline/**"
       - "config/**"
+      - "navegantes/**"
       - ".github/workflows/**"
   workflow_dispatch:
     inputs:
@@ -106,14 +107,14 @@ jobs:
           # sem entrada/ (já processada) nem fila/ (o marcador fica em main).
           arvore_dados() {
             rm -f "$INDICE"
-            GIT_INDEX_FILE="$INDICE" git -C "$TOPO" add -f -- data ':(exclude)data/entrada' ':(exclude)data/fila'
+            GIT_INDEX_FILE="$INDICE" git -C "$TOPO" add -f -- data ':(exclude)data/entrada' ':(exclude)data/navegantes/entrada' ':(exclude)data/fila'
             GIT_INDEX_FILE="$INDICE" git -C "$TOPO" write-tree
           }
 
           for tentativa in 1 2 3; do
             trazer_dados
             processar
-            if [ -z "$(find "$TOPO/data" -type f -not -path '*/entrada/*' -not -path '*/fila/*' -print -quit)" ]; then
+            if [ -z "$(find "$TOPO/data" -type f -not -path '*/entrada/*' -not -path '*/navegantes/entrada/*' -not -path '*/fila/*' -print -quit)" ]; then
               echo "::error::Nada em data depois de processar: não substituo o branch dados por um vazio."
               exit 1
             fi

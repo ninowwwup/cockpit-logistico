@@ -38,7 +38,7 @@ def test_painel_diretoria_escrito(tmp_path, regras):
     assert [c["canal"] for c in p["canais"]] == CANAIS
     for c in p["canais"]:
         assert {"canal", "total", "status", "linhas", "totais_status", "depositos", "referencia", "sap"} <= set(c)
-        assert len(c["totais_status"]) == len(c["status"]) == 5
+        assert len(c["totais_status"]) == len(c["status"]) == 4
     assert processar.escrever_painel_diretoria(dados) == p
 
 
@@ -70,6 +70,18 @@ def test_totais_batem_com_acompanhamento(tmp_path, regras):
         por_st = [sum(r[ci["pedidos"]] for r in rows if r[ci["status"]] == s) for s in c["status"]]
         assert por_st == c["totais_status"]
     assert sum(c["total"] for c in _pub(dados)["canais"]) > 0
+
+
+def test_faturados_sao_descontados(tmp_path, regras):
+    linhas = [linha("P1", cad="29/11/2026 08:00:00"),
+              linha("P2", status="FATURADO", cad="20/11/2026 08:00:00", fat="30/11/2026 08:00:00")]
+    dados, dash = _processa(tmp_path, regras, linhas)
+    ac = dash["acompanhamento"]
+    ci = {c: i for i, c in enumerate(ac["cols"])}
+    assert any(r[ci["status"]].startswith("5.") for r in ac["rows"])         # o cockpit completo não muda
+    ecom = _pub(dados)["canais"][0]
+    assert not any(s.startswith("5.") for s in ecom["status"])
+    assert ecom["total"] == 1 and [l["d"] for l in ecom["linhas"]] == ["2026-11-29"]   # dia só com faturado some
 
 
 def test_canal_sem_pedidos_em_aberto(tmp_path, regras):
