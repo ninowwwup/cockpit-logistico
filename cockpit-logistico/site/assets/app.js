@@ -368,7 +368,7 @@ function rotuloCurto(c, W) {
 }
 
 // barras horizontais empilhadas
-function barrasH(cont, { cats, series, total = true, unidade = "pedidos", aoClicar = null }) {
+function barrasH(cont, { cats, series, total = true, unidade = "pedidos", aoClicar = null, rotTotal = "Total da etapa" }) {
   cont.innerHTML = "";
   const vis = series.filter((s) => s.valores.some((v) => v > 0));
   if (!cats.length || !vis.length) { cont.innerHTML = `<div class="vazio">Sem pedidos para este filtro</div>`; return; }
@@ -402,7 +402,7 @@ function barrasH(cont, { cats, series, total = true, unidade = "pedidos", aoClic
       const w = Math.max(sx(o.v) - (j < segs.length - 1 ? 2 : 0), 1);
       const ultimo = j === segs.length - 1;
       const p = el("path", { d: ultimo ? pathBarraH(x, y, w, barH, 4) : `M${x},${y}h${w}v${barH}h-${w}z`, fill: o.s.cor, class: "seg-h" }, svg);
-      const html = `<b>${esc(c)}</b>${vis.length > 1 ? linhaTip(o.s.cor, o.s.nome, fmt(o.v)) + linhaTip("", "Total da etapa", fmt(tot[i])) : linhaTip("", unidade, fmt(o.v))}`;
+      const html = `<b>${esc(c)}</b>${vis.length > 1 ? linhaTip(o.s.cor, o.s.nome, fmt(o.v)) + linhaTip("", rotTotal, fmt(tot[i])) : linhaTip("", unidade, fmt(o.v))}`;
       if (aoClicar) { p.style.cursor = "pointer"; p.addEventListener("click", () => aoClicar(originais[i], o.s.nome)); }
       p.addEventListener("mousemove", (e) => mostraTip(html, e));
       p.addEventListener("mouseleave", escondeTip);
@@ -1215,13 +1215,23 @@ async function copiaMatriz(todas, legendaTab, msgOk, nomeCsv) {
 // desenha a dinâmica em canvas (para colar no WhatsApp)
 function canvasPivot(canal, modo = "cockpit") {
   const p = dadosPivot(canal, modo);
+  return canvasTabela({
+    titulo: modo === "wms" ? `${canal} · status WMS` : canal,
+    cab: [`DATA ${fmtDiaLongo(T.hoje)}`, ...p.st, "Total Geral"],
+    corpo: p.linhas.map((l) => [fmtDiaCurto(l.d), ...l.v.map((v) => (v ? fmt(v) : "")), fmt(l.v.reduce((a, b) => a + b, 0))]),
+    total: ["Total Geral", ...p.totCol.map(fmt), fmt(p.total)],
+    rodape: `Base Senior WMS extraída em ${fmtDataHora(S.dash.meta.data_extracao)} · Cockpit Logístico`,
+  });
+}
+// matrizes de texto -> imagem (também usada por Navegantes)
+function canvasTabela({ titulo, cab, corpo, total, rodape }) {
   const esc2 = 2, fonte = '13px "Fira Sans", "Segoe UI", system-ui, sans-serif', fonteB = 'bold 13px "Fira Sans", "Segoe UI", system-ui, sans-serif';
-  const cab = [`DATA ${fmtDiaLongo(T.hoje)}`, ...p.st, "Total Geral"];
-  const corpo = p.linhas.map((l) => [fmtDiaCurto(l.d), ...l.v.map((v) => (v ? fmt(v) : "")), fmt(l.v.reduce((a, b) => a + b, 0))]);
-  const total = ["Total Geral", ...p.totCol.map(fmt), fmt(p.total)];
   const c = document.createElement("canvas"), x = c.getContext("2d");
-  x.font = 'bold 11.5px "Fira Sans", "Segoe UI", system-ui, sans-serif';
-  const larg = cab.map((h, i) => Math.max(i === 0 ? 110 : 70, x.measureText(h).width + 22));
+  const mede = (f, ts) => { x.font = f; return Math.max(...ts.map((t) => x.measureText(t).width + 22)); };
+  const larg = cab.map((h, i) => Math.max(i === 0 ? 110 : 70, mede('bold 11.5px "Fira Sans", "Segoe UI", system-ui, sans-serif', [h]), mede(fonteB, [...corpo.map((l) => l[i]), total[i]])));
+  x.font = '11px "Fira Sans", "Segoe UI", system-ui, sans-serif';
+  const falta = x.measureText(rodape).width + 20 - larg.reduce((a, b) => a + b, 0);
+  if (falta > 0) larg.forEach((_, i) => { larg[i] += falta / larg.length; });   // poucas colunas: o rodapé não é cortado
   const W = larg.reduce((a, b) => a + b, 0), hT = 40, hC = 30, hL = 26;
   const H = hT + hC + (corpo.length + 1) * hL + 24;
   c.width = W * esc2; c.height = H * esc2; x.scale(esc2, esc2);
@@ -1230,7 +1240,7 @@ function canvasPivot(canal, modo = "cockpit") {
   gr.addColorStop(0, "#0A2F6E"); gr.addColorStop(.58, "#1857C8"); gr.addColorStop(1, "#2FA4E7");
   x.fillStyle = gr; x.fillRect(0, 0, W, hT);
   x.fillStyle = "#fff"; x.font = 'bold 18px "Fira Sans", "Segoe UI", system-ui, sans-serif'; x.textAlign = "center"; x.textBaseline = "middle";
-  x.fillText(modo === "wms" ? `${canal} · status WMS` : canal, W / 2, hT / 2);
+  x.fillText(titulo, W / 2, hT / 2);
   x.fillStyle = "#123F96"; x.fillRect(0, hT, W, hC);
   x.fillStyle = "#fff"; x.font = 'bold 11.5px "Fira Sans", "Segoe UI", system-ui, sans-serif';
   let cx = 0; cab.forEach((h, i) => { x.fillText(h, cx + larg[i] / 2, hT + hC / 2); cx += larg[i]; });
@@ -1245,7 +1255,7 @@ function canvasPivot(canal, modo = "cockpit") {
   x.fillStyle = "#1857C8"; x.fillRect(0, yT, W, 2);
   linha(total, yT + 1, true, false);
   x.fillStyle = "#6b6b6b"; x.font = '11px "Fira Sans", "Segoe UI", system-ui, sans-serif'; x.textAlign = "left";
-  x.fillText(`Base Senior WMS extraída em ${fmtDataHora(S.dash.meta.data_extracao)} · Cockpit Logístico`, 10, H - 11);
+  x.fillText(rodape, 10, H - 11);
   return c;
 }
 const blobDe = (c) => new Promise((r) => c.toBlob(r, "image/png"));
@@ -2845,6 +2855,7 @@ function abaDoHash() {
 addEventListener("hashchange", abaDoHash);
 CockpitNavegantes.iniciar({
   toast, baixaCsv, progresso, consulta: MODO_CONSULTA, ativa: () => S.aba === "navegantes", aoMudar: render,
+  barrasH, mostraTip, escondeTip, copiaMatriz, canvasTabela, blobDe, baixa,
   fimProgresso: () => { $("#progresso").hidden = true; },
 });
 aplicaLinkEquipe();   // antes de abaDoHash: tira #equipe=... da barra de endereço e preserva a aba (#transf)

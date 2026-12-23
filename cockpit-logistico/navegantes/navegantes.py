@@ -5,9 +5,9 @@ Bases do SAP:
     ZSD042  remessas ainda não faturadas (1 linha por item). É uma FOTO: a mais recente substitui a anterior.
     ZSD039  notas fiscais emitidas (1 linha por remessa). ACUMULADA: une por remessa.
 
-Status: "1. Em Operação" (na foto da ZSD042 e sem nota), "2. Aguardando Lestra" (nota sem DT) e
-"3. Faturado" (nota com DT). A nota sempre vence a foto. Remessa que sumiu da foto e não tem nota fica
-"em transição" (fora dos totais). Fica fora de pipeline/ para que mudar aqui não reprocesse Minas Gerais.
+Status: "1. Em Operação" (na foto da ZSD042 e sem nota) e "2. Faturado" (com nota, tenha ou não lestra/DT).
+A nota sempre vence a foto. Remessa que sumiu da foto e não tem nota fica "em transição" (fora dos totais).
+A lestra continua guardada no estado, mas não aparece nas telas. Fica fora de pipeline/ para que mudar aqui não reprocesse Minas Gerais.
 
 Privacidade: só as colunas da lista branca (regras.json) são lidas, guardadas e enviadas; o nome do cliente
 (coluna "Nome" da ZSD042, "Nome Cliente" da ZSD039) nunca entra.
@@ -266,8 +266,6 @@ def _linhas(df: pd.DataFrame, cols: list) -> list:
             v = [_inteiro(x) for x in v]
         elif c == "valor":
             v = [round(float(x), 2) for x in v]
-        elif c == "lestra":
-            v = [None if pd.isna(x) else int(x) for x in v]
         colunas.append(v)
     return [list(r) for r in zip(*colunas)]
 
@@ -291,20 +289,16 @@ def montar(notas: pd.DataFrame, pend: pd.DataFrame, meta: dict, regras: dict, pr
     abertas = foto.groupby("remessa", as_index=False).agg(
         data=("data", "first"), deposito=("deposito", "first"), transportadora=("transportadora", "first"),
         uf=("uf", "first"), volumes=("pecas", "sum"), valor=("valor", "sum"))
-    abertas = abertas.assign(status=0, data_nf="", hora_nf="", lestra="")
-    faturadas = notas[~fora_n]
-    faturadas = faturadas.assign(status=(faturadas["lestra"] != "").map({False: 1, True: 2}).astype(int))
+    abertas = abertas.assign(status=0, data_nf="", hora_nf="")
+    faturadas = notas[~fora_n].assign(status=1)
     partes = [p for p in (abertas, faturadas) if len(p)]
     todas = pd.concat(partes, ignore_index=True) if partes else abertas
     todas = todas.sort_values(["status", "data", "remessa"], kind="stable").reset_index(drop=True)
-    # lestra: inteiro anônimo sequencial no lugar do número real da DT
-    numeros = {v: i + 1 for i, v in enumerate(sorted(set(todas["lestra"]) - {""}))}
-    todas["lestra"] = todas["lestra"].map(numeros).astype(object)
 
     dic = {c: sorted(set(todas[c])) for c in ("deposito", "transportadora", "uf")}
     indexadas = todas.assign(**{c: todas[c].map({v: i for i, v in enumerate(dic[c])}) for c in dic})
-    cols = ["status", "data", "data_nf", "hora_nf", "deposito", "transportadora", "uf", "volumes", "valor", "lestra"]
-    cols_ab = ["remessa", "status", "data", "data_nf", "deposito", "transportadora", "uf", "volumes", "valor"]
+    cols = ["status", "data", "data_nf", "hora_nf", "deposito", "transportadora", "uf", "volumes", "valor"]
+    cols_ab = ["remessa", "data", "deposito", "transportadora", "uf", "volumes", "valor"]
     cols_mat = ["material", "data", "deposito", "transportadora", "uf", "pecas"]
     materiais = foto.groupby(cols_mat[:-1], as_index=False)["pecas"].sum()
 
@@ -318,7 +312,7 @@ def montar(notas: pd.DataFrame, pend: pd.DataFrame, meta: dict, regras: dict, pr
     status = list(regras["status"])
     dash = {"meta": meta_out, "status": status, "dic": dic,
             "linhas": {"cols": cols, "rows": _linhas(indexadas, cols)},
-            "abertos": {"cols": cols_ab, "rows": _linhas(todas[todas["status"] < 2], cols_ab)},
+            "abertos": {"cols": cols_ab, "rows": _linhas(todas[todas["status"] == 0], cols_ab)},
             "materiais": {"cols": cols_mat, "rows": _linhas(materiais, cols_mat)},
             "em_transicao": {"qtd": len(transicao), "remessas": transicao},
             "excluidas": {"transferencias": transferencias}, "avisos": avisos}
@@ -327,19 +321,19 @@ def montar(notas: pd.DataFrame, pend: pd.DataFrame, meta: dict, regras: dict, pr
     ref = max((d for d in datas.values() if d), default=datetime.now(cockpit.TZ_BR).replace(tzinfo=None))
     dias = regras["dias_faturado_painel"]
     ini, fim = (ref - timedelta(days=dias - 1)).strftime("%Y-%m-%d"), ref.strftime("%Y-%m-%d")
-    p = todas[(todas["status"] < 2) | ((todas["data"] >= ini) & (todas["data"] <= fim))]
+    p = todas[(todas["status"] == 0) | ((todas["data"] >= ini) & (todas["data"] <= fim))]
     por_dia: dict = {}
     for (d, s), n in p.groupby(["data", "status"]).size().items():
-        por_dia.setdefault(d, [0, 0, 0])[int(s)] = int(n)
-    tot = [int((p["status"] == i).sum()) for i in range(3)]
+        por_dia.setdefault(d, [0, 0])[int(s)] = int(n)
+    tot = [int((p["status"] == i).sum()) for i in range(2)]
     ontem = (ref - timedelta(days=1)).strftime("%Y-%m-%d")
     painel = {"meta": meta_out, "status": status, "dias_faturado": dias,
               "linhas": [{"d": d or None, "v": por_dia[d]} for d in sorted(por_dia)],
               "totais_status": tot, "total": sum(tot),
-              "volumes": [_inteiro(p["volumes"][p["status"] == i].sum()) for i in range(3)],
-              "valor": [round(float(p["valor"][p["status"] == i].sum()), 2) for i in range(3)],
+              "volumes": [_inteiro(p["volumes"][p["status"] == i].sum()) for i in range(2)],
+              "valor": [round(float(p["valor"][p["status"] == i].sum()), 2) for i in range(2)],
               "depositos": list(regras["depositos"]),
-              "aguardando_antigas": int(((todas["status"] == 1) & (todas["data_nf"] != "") & (todas["data_nf"] < ontem)).sum()),
+              "operacao_antigas": int(((todas["status"] == 0) & (todas["data"] != "") & (todas["data"] < ontem)).sum()),
               "em_transicao": len(transicao), "avisos": avisos}
     versao = {"processado_em": processado_em} | {t: (meta.get(t) or {}).get("data_extracao") for t in TIPOS}
     return dash, painel, versao

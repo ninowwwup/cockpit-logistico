@@ -6,8 +6,10 @@
 const P = CockpitPivot;
 const { esc, fmt, fmtDiaCurto, fmtDataHora } = P;
 const $ = (s) => document.querySelector(s);
-const STATUS = ["1. Em Operação", "2. Aguardando Lestra", "3. Faturado"];
-const NOMES = ["Em Operação", "Aguardando Lestra", "Faturado"];
+const STATUS = ["1. Em Operação", "2. Faturado"];
+const NOMES = ["Em Operação", "Faturado"];
+const CORES = ["var(--s-ecom)", "var(--s-garantia)"];   // mesma cor por status em todos os gráficos
+const CANAL = "E-COMMERCE";   // Navegantes só atende E-commerce
 const GRUPOS = { data: "Data", deposito: "Depósito", transportadora: "Transportadora", uf: "UF" };
 const MEDIDAS = { remessas: "Remessas", volumes: "Volumes", valor: "R$" };
 const POR_PAGINA = 50;
@@ -37,7 +39,6 @@ function diasUteis(de, ate) {
   for (let d = diaN(de) + 1, fim = diaN(ate); d <= fim; d++) { const s = new Date(d * 86400000).getUTCDay(); if (s % 6) n++; }
   return n;
 }
-function mediana(a) { if (!a.length) return null; const s = [...a].sort((x, y) => x - y), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; }
 // data e hora do arquivo em horário de Brasília, sem fuso
 function isoLocal(ms) {
   return new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Sao_Paulo", year: "numeric", month: "2-digit", day: "2-digit",
@@ -52,6 +53,7 @@ function prepara(dash) {
   const dic = dash.dic || {};
   N.linhas = objs(dash.linhas).map((r) => ({ ...r, deposito: dic.deposito[r.deposito] || "", transportadora: dic.transportadora[r.transportadora] || "", uf: dic.uf[r.uf] || "" }));
   N.abertos = objs(dash.abertos);
+  N.abertos.forEach((r) => { r.status = 0; });
   N.materiais = objs(dash.materiais).map((m) => ({ ...m, status: 0 }));
 }
 async function busca(nome) {
@@ -107,7 +109,7 @@ function periodo() {
 }
 function filtrados(arr) {
   const f = N.f, [ini, fim] = periodo();
-  return arr.filter((r) => ((r.data >= ini && r.data <= fim) || (f.manter && r.status < 2)) &&
+  return arr.filter((r) => ((r.data >= ini && r.data <= fim) || (f.manter && r.status === 0)) &&
     (f.status === "" || r.status === +f.status) && (!f.deposito || r.deposito === f.deposito) &&
     (!f.transportadora || r.transportadora === f.transportadora) && (!f.uf || r.uf === f.uf));
 }
@@ -132,7 +134,7 @@ function monta() {
         ${sel("nv-periodo", "Período", `<option value="7">7 dias</option><option value="mes">Mês atual</option><option value="tudo">Tudo</option><option value="custom">Personalizado</option>`)}
         <span class="nv-datas" id="nv-datas" hidden><input type="date" id="nv-de" aria-label="De"><input type="date" id="nv-ate" aria-label="Até"></span>
         ${sel("nv-status", "Status")}${sel("nv-deposito", "Depósito")}${sel("nv-transportadora", "Transportadora")}${sel("nv-uf", "UF")}
-        <label class="nv-check"><input type="checkbox" id="nv-manter" checked> Manter em aberto fora do período</label>
+        <label class="nv-check"><input type="checkbox" id="nv-manter" checked> Manter em operação fora do período</label>
         <button type="button" class="btn" id="nv-limpar">Limpar</button>
       </div>
       <div class="kpis nv-kpis" id="nv-kpis"></div>
@@ -143,16 +145,14 @@ function monta() {
       <div id="nv-pivot"></div>
       <p class="nota" id="nv-nota"></p>
       <div class="grade">
-        ${cartao("Aguardando lestra por idade", "nv-idade", "Dias corridos desde a nota")}
-        ${cartao("Lestras", "nv-lestras", "Remessas faturadas")}
-        ${cartao("Por transportadora", "nv-transp", "", "largo")}
-        ${cartao("Por UF", "nv-ufs")}
-        ${cartao("Materiais em operação", "nv-materiais", "15 maiores em peças")}
-        ${cartao("Notas por dia", "nv-dias")}
-        ${cartao("Notas por hora", "nv-horas-nf")}
+        ${cartao("Situação das remessas", "nv-rosca", "Participação de cada status")}
+        ${cartao("Materiais em operação", "nv-materiais", "10 maiores em peças ainda sem nota")}
+        ${cartao("Por transportadora", "nv-transp", "Remessas por status. Clique para filtrar.")}
+        ${cartao("Por estado de destino", "nv-ufs", "Remessas por status. Clique para filtrar.")}
+        ${cartao("Ritmo de emissão das notas", "nv-ritmo", "Notas por dia e hora: quanto mais escuro, mais notas", "largo")}
         <article class="cartao largo" id="nv-abertos-cartao">
           <header class="com-ctrl">
-            <div><h2>Remessas em aberto</h2><p id="nv-abertos-sub"></p></div>
+            <div><h2>Remessas em operação</h2><p id="nv-abertos-sub"></p></div>
             <div class="ped-ctrl">
               <button type="button" class="btn" id="nv-cel" hidden></button>
               <input type="search" id="nv-busca" placeholder="Buscar remessa, transportadora, UF…" aria-label="Buscar remessa">
@@ -186,8 +186,8 @@ function eventos() {
     N.pag = 0; abertos();
     $("#nv-abertos-cartao").scrollIntoView({ behavior: "smooth", block: "start" });
   };
-  $("#nv-pivot").onclick = abreCel;
-  $("#nv-pivot").onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); abreCel(e); } };
+  $("#nv-pivot").onclick = (e) => { const b = e.target.closest("button[data-acao]"); if (b) acaoPivot(b.dataset.acao); else abreCel(e); };
+  $("#nv-pivot").onkeydown = (e) => { if (e.target.closest("td[data-st]") && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); abreCel(e); } };
   const tabela = $("#nv-abertos");
   tabela.onclick = (e) => {
     const th = e.target.closest("button[data-ord]"), pg = e.target.closest("button[data-pg]");
@@ -221,7 +221,7 @@ function render() {
   cartoes(rows);
   dinamica(rows);
   paineis(rows);
-  const notas = ["Volumes: peças em Em Operação; volumes da nota nos demais."];
+  const notas = ["Volumes: peças em Em Operação; volumes da nota em Faturado."];
   const trans = (d.em_transicao && d.em_transicao.qtd) || 0, transf = (d.excluidas && d.excluidas.transferencias) || 0;
   if (trans) notas.push(`Fora dos totais: ${fmt(trans)} em transição.`);
   if (transf) notas.push(`Fora dos totais: ${fmt(transf)} transferência${transf > 1 ? "s" : ""}.`);
@@ -238,107 +238,154 @@ function opcoes(k, pares) {
 function cartoes(rows) {
   const hoje = diaN(ref());
   const card = (rot, valor, det, hero) => `<div class="kpi${hero ? " hero" : ""}"><div class="rotulo">${rot}</div><div class="valor">${valor}</div><div class="det">${det}</div></div>`;
-  const porStatus = NOMES.map((n, i) => {
-    const g = rows.filter((r) => r.status === i);
-    return card(n, fmt(g.length), `${fmt(soma(g, (r) => r.volumes))} ${i ? "volumes" : "peças"} · ${brl.format(soma(g, (r) => r.valor))}`, i === 0);
-  });
-  const velhas = rows.filter((r) => r.status < 2 && hoje - diaN(r.data) > 1).length;
-  const prazos = rows.filter((r) => r.data_nf).map((r) => diasUteis(r.data, r.data_nf));
-  $("#nv-kpis").innerHTML = porStatus.join("") +
-    card("Mais de 1 dia em aberto", fmt(velhas), "desde a data da remessa") +
-    card("Prazo remessa → nota", prazos.length ? `${nf1.format(soma(prazos, (x) => x) / prazos.length)} d.u.` : "–",
-      prazos.length ? `${nf1.format((100 * prazos.filter((x) => x <= 1).length) / prazos.length)}% até 1 dia útil` : "sem notas");
+  const [op, fat] = [0, 1].map((i) => rows.filter((r) => r.status === i));
+  const total = (g, un) => `${fmt(soma(g, (r) => r.volumes))} ${un} · ${brl.format(soma(g, (r) => r.valor))}`;
+  const velhas = op.filter((r) => hoje - diaN(r.data) > 1).length;
+  const prazos = fat.filter((r) => r.data_nf).map((r) => diasUteis(r.data, r.data_nf));
+  $("#nv-kpis").innerHTML =
+    card("Em Operação · sem NF", fmt(op.length), total(op, "peças"), true) +
+    card("Faturado · com NF", fmt(fat.length), total(fat, "volumes")) +
+    card("Em operação há mais de 1 dia", fmt(velhas), "desde a data da remessa") +
+    card("Prazo da remessa à nota", prazos.length ? `${nf1.format(soma(prazos, (x) => x) / prazos.length)} dia útil` : "–",
+      prazos.length ? `em média · ${nf1.format((100 * prazos.filter((x) => x <= 1).length) / prazos.length)}% em até 1 dia útil` : "sem notas");
 }
+
+const fmtMedida = () => (N.medida === "valor" ? (v) => brl.format(v) : fmt);
+const rotLinha = (d) => (N.grupo === "data" ? fmtDiaCurto(d) : d);
+const canto = () => (N.grupo === "data" ? `DATA ${dataBR(ref())}` : GRUPOS[N.grupo].toUpperCase());
 
 function dinamica(rows) {
   const g = N.grupo, m = new Map();
   const peso = (r) => (N.medida === "remessas" ? 1 : +r[N.medida] || 0);
   for (const r of rows) {
     const k = r[g] || "(sem informação)";
-    if (!m.has(k)) m.set(k, [0, 0, 0]);
+    if (!m.has(k)) m.set(k, [0, 0]);
     m.get(k)[r.status] += peso(r);
   }
-  const total = (v) => v[0] + v[1] + v[2];
+  const total = (v) => v[0] + v[1];
   const linhas = [...m].map(([d, v]) => ({ d, v }))
     .sort((a, b) => (g === "data" ? a.d.localeCompare(b.d) : total(b.v) - total(a.v)));
-  const totCol = [0, 1, 2].map((i) => soma(linhas, (l) => l.v[i]));
-  const f = N.medida === "valor" ? (v) => brl.format(v) : fmt;
+  const totCol = [0, 1].map((i) => Math.round(100 * soma(linhas, (l) => l.v[i])) / 100);   // centavos exatos
+  const f = fmtMedida();
+  const p = N.pivot = { st: STATUS, linhas, totCol, total: total(totCol), deps: N.dash.dic.deposito };
   const box = $("#nv-pivot");
   box.innerHTML = P.secaoHtml({
-    canal: "Navegantes", modo: "nvt", p: { st: STATUS, linhas, totCol, total: total(totCol), deps: [] },
-    fmt: f, rot: g === "data" ? fmtDiaCurto : (d) => d, canto: GRUPOS[g].toUpperCase(), dica: "Data de referência = data da remessa",
-    totalRotulo: MEDIDAS[N.medida] === "R$" ? "no total" : MEDIDAS[N.medida].toLowerCase(),
-    vazio: "Nenhuma remessa neste filtro.", rodape: "Data de referência = data da remessa",
+    canal: CANAL, modo: "nvt", p, fmt: f, rot: rotLinha, canto: canto(), dica: "Data de referência = data da remessa",
+    totalRotulo: N.medida === "valor" ? "no total" : MEDIDAS[N.medida].toLowerCase(), vazio: "Nenhuma remessa neste filtro.",
+    rodape: `Depósitos: ${p.deps.join(", ") || "–"} · data de referência = data da remessa · base extraída em ${fmtDataHora(ref())}`,
+    acoes: `<div class="nv-acoes">
+      <button type="button" class="btn" data-acao="tabela"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="4" width="14" height="12" rx="1.5"/><path d="M3 8h14M3 12h14M8 4v12"/></svg>Copiar tabela</button>
+      <button type="button" class="btn so-desktop" data-acao="copiar">Copiar imagem</button>
+      <button type="button" class="btn" data-acao="png" aria-label="Baixar imagem da dinâmica">PNG</button></div>`,
   });
+  // só Em Operação tem lista de remessas
   box.querySelectorAll("tbody tr").forEach((tr, i) => {
     if (linhas[i]) tr.dataset.chave = linhas[i].d;
-    const v = linhas[i] ? linhas[i].v : totCol;
-    for (const s of [0, 1]) {
-      const td = tr.cells[s + 1];
-      if (!v[s]) continue;
-      td.dataset.st = s; td.tabIndex = 0; td.setAttribute("role", "button");
-      td.setAttribute("aria-label", `${NOMES[s]}, ${linhas[i] ? (g === "data" ? dataBR(linhas[i].d) : linhas[i].d) : "total"}: ${f(v[s])}. Listar remessas`);
-    }
+    const v = (linhas[i] ? linhas[i].v : totCol)[0], td = tr.cells[1];
+    if (!v) return;
+    td.dataset.st = 0; td.tabIndex = 0; td.setAttribute("role", "button");
+    td.setAttribute("aria-label", `${NOMES[0]}, ${linhas[i] ? (g === "data" ? dataBR(linhas[i].d) : linhas[i].d) : "total"}: ${f(v)}. Listar remessas`);
   });
 }
 
-// tabela simples; cols = [título, numérica?]; células já escapadas
-function tabela(cols, linhas, vazio = "Sem dados neste filtro.") {
-  if (!linhas.length) return `<div class="vazio">${vazio}</div>`;
-  const c = (i) => (cols[i][1] ? ' class="num"' : "");
-  return `<div class="tabela-wrap nv-rolagem"><table class="t"><thead><tr>${cols.map(([t], i) => `<th${c(i)}>${t}</th>`).join("")}</tr></thead>
-    <tbody>${linhas.map((l) => `<tr>${l.map((v, i) => `<td${c(i)}>${v}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+// copiar tabela / imagem da dinâmica, como no Acompanhamento Geral
+async function acaoPivot(acao) {
+  const p = N.pivot, f = fmtMedida(), base = fmtDataHora(ref());
+  const cab = [canto(), ...p.st, "Total Geral"], nome = `E-COMMERCE_Navegantes_${ref().slice(0, 10)}.png`;
+  if (acao === "tabela") {
+    const n = (v) => String(Math.round(v * 100) / 100).replace(".", ",");
+    return app.copiaMatriz([cab, ...p.linhas.map((l) => [N.grupo === "data" ? dataBR(l.d) : l.d, ...l.v.map((v) => (v ? n(v) : "")), n(l.v[0] + l.v[1])]),
+      ["Total Geral", ...p.totCol.map(n), n(p.total)]], `E-commerce · CD Navegantes · base ${base}`,
+    "Tabela de Navegantes copiada. Cole no Excel (Ctrl+V).", "dinamica-navegantes.csv");
+  }
+  const img = () => app.blobDe(app.canvasTabela({
+    titulo: `${CANAL} · NAVEGANTES${N.medida === "remessas" ? "" : ` (${MEDIDAS[N.medida]})`}`, cab,
+    corpo: p.linhas.map((l) => [rotLinha(l.d), ...l.v.map((v) => (v ? f(v) : "")), f(l.v[0] + l.v[1])]),
+    total: ["Total Geral", ...p.totCol.map(f), f(p.total)], rodape: `Base SAP extraída em ${base} · Cockpit Logístico`,
+  }));
+  if (acao === "png") return app.baixa(await img(), nome);
+  try { await navigator.clipboard.write([new ClipboardItem({ "image/png": img() })]); app.toast("Imagem copiada."); }
+  catch { app.baixa(await img(), nome); app.toast("Cópia bloqueada. Imagem baixada."); }
 }
-const barra = (n, max) => `<span class="barra-cel"><i style="width:${Math.round((90 * n) / max)}px"></i>${fmt(n)}</span>`;
-function contagem(titulo, pares) {
-  const max = Math.max(1, ...pares.map((p) => p[1]));
-  return tabela([[titulo], ["Notas", true]], pares.map(([k, n]) => [esc(k), barra(n, max)]));
-}
+
 function grupos(arr, chave) {
   const m = new Map();
   for (const r of arr) { const k = chave(r); if (!m.has(k)) m.set(k, []); m.get(k).push(r); }
   return [...m];
 }
 
-function paineis(rows) {
-  const hoje = diaN(ref());
-  const aguard = rows.filter((r) => r.status === 1 && r.data_nf);
-  const faixas = [["0", 0, 0], ["1", 1, 1], ["2–3", 2, 3], ["4–7", 4, 7], ["8+", 8, Infinity]];
-  const idades = faixas.map(([n, a, b]) => [n, aguard.filter((r) => { const i = Math.max(0, hoje - diaN(r.data_nf)); return i >= a && i <= b; })]);
-  const max = Math.max(1, ...idades.map(([, g]) => g.length));
-  $("#nv-idade").innerHTML = tabela([["Dias"], ["Remessas", true], ["Valor", true]],
-    aguard.length ? idades.map(([n, g]) => [n, barra(g.length, max), brl.format(soma(g, (r) => r.valor))]) : [], "Nenhuma remessa aguardando lestra.");
-
-  const porCampo = (campo, pct) => grupos(rows, (r) => r[campo] || "(sem informação)").sort((a, b) => b[1].length - a[1].length).map(([k, g]) => {
-    const n = [0, 1, 2].map((i) => g.filter((r) => r.status === i).length);
-    const l = [esc(k), ...n.map(fmt), fmt(g.length)];
-    if (pct) l.push(n[1] + n[2] ? `${nf1.format((100 * n[1]) / (n[1] + n[2]))}%` : "–");
-    return l;
-  });
-  const colsSt = [["Em Operação", true], ["Aguard. Lestra", true], ["Faturado", true], ["Total", true]];
-  $("#nv-transp").innerHTML = tabela([["Transportadora"], ...colsSt, [`<span title="Aguardando Lestra sobre o total com nota">% aguard. lestra</span>`, true]], porCampo("transportadora", true));
-  $("#nv-ufs").innerHTML = tabela([["UF"], ...colsSt], porCampo("uf"));
-
-  const comNota = rows.filter((r) => r.data_nf);
-  $("#nv-dias").innerHTML = contagem("Dia", grupos(comNota, (r) => r.data_nf).sort((a, b) => a[0].localeCompare(b[0])).map(([d, g]) => [fmtDiaCurto(d), g.length]));
-  const comHora = comNota.filter((r) => r.hora_nf != null && r.hora_nf !== "");
-  $("#nv-horas-nf").innerHTML = contagem("Hora", grupos(comHora, (r) => parseInt(r.hora_nf, 10)).sort((a, b) => a[0] - b[0]).map(([h, g]) => [`${h}h`, g.length]));
-
-  const lestras = grupos(rows.filter((r) => r.status === 2 && r.lestra != null), (r) => r.lestra);
-  const med = mediana(lestras.map(([, g]) => g.length));
-  $("#nv-lestras").innerHTML = `<div class="nv-numeros"><div><b>${fmt(lestras.length)}</b><span>lestras</span></div><div><b>${med == null ? "–" : nf1.format(med)}</b><span>notas por lestra (mediana)</span></div></div>`;
-
-  const mats = grupos(filtrados(N.materiais), (r) => r.material).map(([k, g]) => [k, soma(g, (r) => r.pecas)]).sort((a, b) => b[1] - a[1]).slice(0, 15);
-  $("#nv-materiais").innerHTML = tabela([["Material"], ["Peças", true]], mats.map(([k, n]) => [esc(k), fmt(n)]));
+function rosca(rows) {
+  const n = [0, 1].map((i) => rows.filter((r) => r.status === i)), tot = rows.length, box = $("#nv-rosca");
+  if (!tot) { box.innerHTML = `<div class="vazio">Sem dados neste filtro.</div>`; return; }
+  const R = 70, C = 2 * Math.PI * R, partes = n.map((g) => g.length / tot), pct = (x) => `${nf1.format(100 * x)}%`;
+  const vao = partes[0] && partes[1] ? 3 : 0;          // respiro entre as fatias
+  let ini = 0;
+  const arcos = partes.map((x, i) => {
+    if (!x) return "";
+    const a = `<circle cx="90" cy="90" r="${R}" fill="none" stroke="${CORES[i]}" stroke-width="26" stroke-dasharray="${Math.max(1, x * C - vao)} ${C}" stroke-dashoffset="${-ini * C}" transform="rotate(-90 90 90)"><title>${NOMES[i]}: ${fmt(n[i].length)} remessas (${pct(x)})</title></circle>`;
+    ini += x;
+    return a;
+  }).join("");
+  box.innerHTML = `<div class="nv-rosca"><svg viewBox="0 0 180 180" role="img" aria-label="${pct(partes[1])} das remessas faturadas">${arcos}
+      <text x="90" y="90" class="nv-rosca-n">${pct(partes[1])}</text><text x="90" y="108" class="nv-rosca-t">faturado</text></svg>
+    <ul>${n.map((g, i) => `<li><i style="background:${CORES[i]}"></i><div><span>${NOMES[i]}</span><b>${fmt(g.length)}</b><small>${pct(partes[i])} · ${brl.format(soma(g, (r) => r.valor))}</small></div></li>`).join("")}</ul></div>`;
 }
 
-const COLS = [["remessa", "Remessa"], ["status", "Status"], ["data", "Remessa em"], ["data_nf", "Nota em"], ["deposito", "Depósito"],
-  ["transportadora", "Transportadora"], ["uf", "UF"], ["volumes", "Volumes", true], ["valor", "Valor", true]];
+// barras empilhadas por status; o que passa de `lim` vira "Outros"
+function barrasStatus(id, campo, rows, lim) {
+  let g = grupos(rows, (r) => r[campo] || "(sem informação)").sort((a, b) => b[1].length - a[1].length);
+  if (g.length > lim + 1) g = [...g.slice(0, lim), [`Outros (${g.length - lim})`, g.slice(lim).flatMap((x) => x[1])]];
+  // "BRASPRESS TRANSPORTES URGENTES LTDA" -> "BRASPRESS" no eixo (só se não ficar ambíguo)
+  const curto = (k) => k.replace(/ (TRANSPORT|LOGISTIC).*$/, ""), curtos = g.map((x) => curto(x[0]));
+  const nomes = g.map((x, i) => (curtos.indexOf(curtos[i]) === curtos.lastIndexOf(curtos[i]) ? curtos[i] : x[0]));
+  const validos = new Set(N.dash.dic[campo]);
+  app.barrasH($(id), {
+    cats: nomes, unidade: "remessas", rotTotal: "Total",
+    series: NOMES.map((nome, i) => ({ nome, cor: CORES[i], valores: g.map((x) => x[1].filter((r) => r.status === i).length) })),
+    aoClicar: (nome) => { const k = g[nomes.indexOf(nome)][0]; if (!validos.has(k)) return; app.escondeTip(); N.f[campo] = N.f[campo] === k ? "" : k; N.cel = null; N.pag = 0; render(); },
+  });
+}
+
+// mapa de calor dia × hora da emissão (até 14 dias mais recentes)
+function ritmo(rows) {
+  const notas = rows.filter((r) => r.data_nf && r.hora_nf), box = $("#nv-ritmo");
+  if (!notas.length) { box.innerHTML = `<div class="vazio">Nenhuma nota neste filtro.</div>`; return; }
+  const hora = (r) => parseInt(r.hora_nf, 10), todos = [...new Set(notas.map((r) => r.data_nf))].sort(), dias = todos.slice(-14);
+  const vis = notas.filter((r) => r.data_nf >= dias[0]), hs = vis.map(hora);
+  const h0 = Math.min(...hs), horas = Array.from({ length: Math.max(...hs) - h0 + 1 }, (_, i) => h0 + i);
+  const m = Object.fromEntries(dias.map((d) => [d, {}])), porHora = {};
+  for (const r of vis) { const h = hora(r); m[r.data_nf][h] = (m[r.data_nf][h] || 0) + 1; porHora[h] = (porHora[h] || 0) + 1; }
+  const max = Math.max(...dias.flatMap((d) => Object.values(m[d])));
+  const pico = horas.reduce((a, h) => ((porHora[h] || 0) > (porHora[a] || 0) ? h : a), h0);
+  const sem = (d) => ["dom", "seg", "ter", "qua", "qui", "sex", "sáb"][new Date(`${d}T00:00:00Z`).getUTCDay()];
+  const cel = (d, h) => {
+    const v = m[d][h] || 0;
+    return `<td style="background:${v ? `rgba(var(--heat), ${(0.1 + 0.85 * (v / max)).toFixed(3)})` : "var(--surface-2)"}" title="${fmtDiaCurto(d)}, ${h}h: ${fmt(v)} nota${v === 1 ? "" : "s"}"></td>`;
+  };
+  box.innerHTML = `<div class="heat-leg"><span>0</span><i class="heat-escala seq"></i><span>${fmt(max)} notas/h</span>
+      <small>Pico: ${pico}h, com ${nf1.format((100 * porHora[pico]) / vis.length)}% das notas${todos.length > dias.length ? " · últimos 14 dias com notas" : ""}</small></div>
+    <table class="heat nv-heat" aria-label="Notas emitidas por dia e hora">
+    <thead><tr><th scope="col"><span class="sr">Dia</span></th>${horas.map((h) => `<th scope="col">${h}h</th>`).join("")}<th scope="col" class="tot">Total</th></tr></thead>
+    <tbody>${dias.map((d) => `<tr><th scope="row">${fmtDiaCurto(d)} <small>${sem(d)}</small></th>${horas.map((h) => cel(d, h)).join("")}<td class="tot">${fmt(soma(Object.values(m[d]), (x) => x))}</td></tr>`).join("")}</tbody></table>`;
+}
+
+function paineis(rows) {
+  rosca(rows);
+  barrasStatus("#nv-transp", "transportadora", rows, 8);
+  barrasStatus("#nv-ufs", "uf", rows, 8);
+  ritmo(rows);
+  const mats = grupos(filtrados(N.materiais), (r) => r.material).map(([k, g]) => [k, soma(g, (r) => r.pecas)]).sort((a, b) => b[1] - a[1]).slice(0, 10);
+  if (mats.length) app.barrasH($("#nv-materiais"), { cats: mats.map((x) => x[0]), unidade: "peças", series: [{ nome: "Peças", cor: CORES[0], valores: mats.map((x) => x[1]) }] });
+  else $("#nv-materiais").innerHTML = `<div class="vazio">Nenhum material em operação neste filtro.</div>`;
+}
+
+const COLS = [["remessa", "Remessa"], ["data", "Remessa em"], ["deposito", "Depósito"],
+  ["transportadora", "Transportadora"], ["uf", "UF"], ["volumes", "Peças", true], ["valor", "Valor", true]];
 
 function abertos() {
   const q = N.busca.trim().toLowerCase(), c = N.cel;
   const lista = filtrados(N.abertos).filter((r) => (!c || (r.status === c.status && (c.chave == null || (r[N.grupo] || "(sem informação)") === c.chave))) &&
-    (!q || [r.remessa, NOMES[r.status], r.deposito, r.transportadora, r.uf].join(" ").toLowerCase().includes(q)));
+    (!q || [r.remessa, r.deposito, r.transportadora, r.uf].join(" ").toLowerCase().includes(q)));
   lista.sort((a, b) => {
     const x = a[N.ord] ?? "", y = b[N.ord] ?? "";
     return N.dir * (typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y), "pt-BR", { numeric: true }));
@@ -354,19 +401,19 @@ function abertos() {
     chip.setAttribute("aria-label", `Remover filtro ${NOMES[c.status]}${chave}`);
   }
   $("#nv-abertos-sub").textContent = `${fmt(lista.length)} remessa${lista.length === 1 ? "" : "s"}`;
-  const valor = (r, k) => (k === "status" ? NOMES[r.status] : k === "data" || k === "data_nf" ? dataBR(r[k]) || "–"
+  const valor = (r, k) => (k === "data" ? dataBR(r[k]) || "–"
     : k === "volumes" ? fmt(r[k]) : k === "valor" ? brl.format(r[k] || 0) : r[k] ?? "");
   $("#nv-abertos").innerHTML = lista.length ? `<div class="tabela-wrap"><table class="t"><thead><tr>${COLS.map(([k, t, num]) =>
     `<th${num ? ' class="num"' : ""} aria-sort="${N.ord === k ? (N.dir > 0 ? "ascending" : "descending") : "none"}"><button type="button" class="nv-ord" data-ord="${k}">${t}${N.ord === k ? (N.dir > 0 ? " ▲" : " ▼") : ""}</button></th>`).join("")}</tr></thead>
     <tbody>${lista.slice(N.pag * POR_PAGINA, (N.pag + 1) * POR_PAGINA).map((r) => `<tr>${COLS.map(([k, , num]) => `<td${num ? ' class="num"' : ""}>${esc(valor(r, k))}</td>`).join("")}</tr>`).join("")}</tbody></table></div>
     <div class="pag"><span>Página ${N.pag + 1} de ${paginas}</span><div><button type="button" class="btn" data-pg="-1"${N.pag ? "" : " disabled"}>Anterior</button><button type="button" class="btn" data-pg="1"${N.pag < paginas - 1 ? "" : " disabled"}>Próxima</button></div></div>`
-    : `<div class="vazio">Nenhuma remessa em aberto neste filtro.</div>`;
+    : `<div class="vazio">Nenhuma remessa em operação neste filtro.</div>`;
 }
 
 function exporta() {
-  const linhas = N.lista.map((r) => [r.remessa, NOMES[r.status], dataBR(r.data), dataBR(r.data_nf), r.deposito, r.transportadora, r.uf,
+  const linhas = N.lista.map((r) => [r.remessa, dataBR(r.data), r.deposito, r.transportadora, r.uf,
     r.volumes, r.valor == null ? "" : String(r.valor).replace(".", ",")]);
-  app.baixaCsv([COLS.map((c) => c[1]), ...linhas], `navegantes_abertos_${ref().slice(0, 10)}.csv`);
+  app.baixaCsv([COLS.map((c) => c[1]), ...linhas], `navegantes_em_operacao_${ref().slice(0, 10)}.csv`);
 }
 
 // ------------------------------------------------------------ importação (local, até publicar)

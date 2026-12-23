@@ -8,7 +8,6 @@ const CANAL_COR = { "E-COMMERCE": "var(--s-ecom)", "LOJAS": "var(--s-lojas)", "G
 const NOME = { "E-COMMERCE": "E-commerce", "LOJAS": "Lojas", "GARANTIA": "Garantia" };
 let dados = null, carimbo = null, filtro = "TODOS", offline = false;
 let nvt = null, nvtCarimbo = null, nvtOffline = false, nvtSem = false, aba = "mg";
-const NVT_STATUS = ["1. Em Operação", "2. Aguardando Lestra", "3. Faturado"];
 const brl = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL", maximumFractionDigits: 0 });
 
 // texto cru: o carimbo é o próprio conteúdo, então qualquer mudança (base WMS ou só SAP) atualiza a tela
@@ -33,19 +32,19 @@ function renderNvt() {
   const hora = (b) => (b ? P.fmtDataHora(b.data_extracao) : "–");
   const horas = `ZSD042 ${hora(nvt.meta.zsd042)} · ZSD039 ${hora(nvt.meta.zsd039)}`;
   $("#nvt-contexto").textContent = `Faturado: últimos ${nvt.dias_faturado} dias`;
-  const [op, ag, fat] = nvt.volumes, v = nvt.valor, t = nvt.totais_status;
-  const card = (rot, valor, det) => `<div class="kpi"><div class="rotulo">${rot}</div><div class="valor">${valor}</div><div class="det">${det}</div></div>`;
-  const antigas = nvt.aguardando_antigas;
+  const [vOp, vFat] = nvt.volumes, v = nvt.valor, t = nvt.totais_status;
+  const card = (rot, valor, det, hero) => `<div class="kpi${hero ? " hero" : ""}"><div class="rotulo">${rot}</div><div class="valor">${valor}</div><div class="det">${det}</div></div>`;
+  const antigas = nvt.operacao_antigas, base = [nvt.meta.zsd042, nvt.meta.zsd039].map((b) => b && b.data_extracao).filter(Boolean).sort().pop() || nvt.meta.processado_em;
   raiz.innerHTML = `<div class="kpis dir-kpis">
-      ${card("Remessas", P.fmt(nvt.total), `Operação ${P.fmt(t[0])} · Lestra ${P.fmt(t[1])} · Faturado ${P.fmt(t[2])}`)}
-      ${card("Volumes", P.fmt(ag + fat), `+ ${P.fmt(op)} peças em operação`)}
-      ${card("R$", brl.format(v[0] + v[1] + v[2]), `Operação ${brl.format(v[0])} · Lestra ${brl.format(v[1])} · Faturado ${brl.format(v[2])}`)}
+      ${card("Em Operação · sem NF", P.fmt(t[0]), `${P.fmt(vOp)} peças · ${brl.format(v[0])}`, true)}
+      ${card("Faturado · com NF", P.fmt(t[1]), `${P.fmt(vFat)} volumes · ${brl.format(v[1])}`)}
+      ${card("Total de remessas", P.fmt(nvt.total), `${brl.format(v[0] + v[1])} · ${nvt.total ? Math.round((100 * t[1]) / nvt.total) : 0}% faturado`)}
     </div>
-    ${antigas ? `<p class="dir-alerta" role="status">${P.fmt(antigas)} nota${antigas > 1 ? "s" : ""} aguardando lestra há mais de 1 dia</p>` : ""}
+    ${antigas ? `<p class="dir-alerta" role="status">${P.fmt(antigas)} remessa${antigas > 1 ? "s" : ""} em operação há mais de 1 dia</p>` : ""}
     ${P.secaoHtml({
-      canal: "Navegantes", modo: "nvt", canto: "DATA", dica: "Data da remessa", totalRotulo: "remessas", vazio: "Nenhuma remessa.",
-      rodape: `Depósitos: ${nvt.depositos.join(", ")} · data de referência = data da remessa`,
-      p: { st: NVT_STATUS, linhas: nvt.linhas, totCol: nvt.totais_status, total: nvt.total, deps: nvt.depositos },
+      canal: "E-COMMERCE", modo: "nvt", canto: `DATA ${P.fmtDiaLongo(base.slice(0, 10))}`, dica: "Data da remessa", totalRotulo: "remessas", vazio: "Nenhuma remessa.",
+      rodape: `Depósitos: ${nvt.depositos.join(", ")} · data de referência = data da remessa · base extraída em ${P.fmtDataHora(base)}`,
+      p: { st: nvt.status, linhas: nvt.linhas, totCol: nvt.totais_status, total: nvt.total, deps: nvt.depositos },
     })}`;
   const notas = [horas, ...(nvt.avisos || [])];
   if (nvt.em_transicao) notas.push(`${P.fmt(nvt.em_transicao)} em transição, fora dos totais`);

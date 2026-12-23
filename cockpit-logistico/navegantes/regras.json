@@ -2,7 +2,7 @@
   "versao": 1,
   "centro": "B127",
   "depositos": ["B110", "B149"],
-  "status": ["1. Em Operação", "2. Aguardando Lestra", "3. Faturado"],
+  "status": ["1. Em Operação", "2. Faturado"],
   "colunas_publicaveis": {
     "zsd042": ["Remessa", "Tipo de Lista", "Data de criação", "Criado em", "Hora da criação", "Canal distribuição",
                "Preço crédito", "Nome.1", "Transportadora", "Material", "Qtd.remessa", "Região", "Centro", "Depósito"],

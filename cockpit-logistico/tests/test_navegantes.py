@@ -63,21 +63,22 @@ def rodar(dados):
 
 
 def por_status(d):
-    return [sum(r[0] == i for r in d["linhas"]["rows"]) for i in range(3)]
+    return [sum(r[0] == i for r in d["linhas"]["rows"]) for i in range(2)]
 
 
 def abertas(d):
-    return {r[0]: r[1] for r in d["abertos"]["rows"]}
+    return {r[0] for r in d["abertos"]["rows"]}
 
 
 def test_status_e_total_ignorado(tmp_path):
     enviar(tmp_path, z42(1, 2, 3), "ZSD042", 12)
     enviar(tmp_path, z39((3, "185739"), (4, "0000"), (5, "")), "ZSD039", 12)
     _, d = rodar(tmp_path)
-    assert por_status(d) == [2, 2, 1] and abertas(d) == {"1": 0, "2": 0, "4": 1, "5": 1}   # nota vence a foto
+    assert d["status"] == ["1. Em Operação", "2. Faturado"]
+    assert por_status(d) == [2, 3] and abertas(d) == {"1", "2"}   # nota vence a foto, com ou sem lestra
     ci = {c: i for i, c in enumerate(d["linhas"]["cols"])}
     fat = d["linhas"]["rows"][-1]
-    assert fat[ci["lestra"]] == 1 and fat[ci["valor"]] == 1367.4 and fat[ci["volumes"]] == 3 and fat[ci["hora_nf"]] == "09:30"
+    assert "lestra" not in ci and fat[ci["valor"]] == 1367.4 and fat[ci["volumes"]] == 3 and fat[ci["hora_nf"]] == "09:30"
     ab = d["linhas"]["rows"][0]
     assert ab[ci["data"]] == "2026-12-10" and ab[ci["data_nf"]] is None and ab[ci["valor"]] == 1234.56 and ab[ci["volumes"]] == 2
     assert d["materiais"]["rows"] == [["MAT1", "2026-12-10", "B110", TRANSP, "SC", 4]]
@@ -91,7 +92,9 @@ def test_base_antiga_nao_apaga_lestra_e_foto_antiga_nao_substitui(tmp_path):
     enviar(tmp_path, z39((4, "0"), (6, "0", 9)), "ZSD039", 11)
     enviar(tmp_path, z42(8), "ZSD042", 11)
     _, d = rodar(tmp_path)
-    assert por_status(d) == [2, 1, 1] and set(abertas(d)) == {"1", "2", "6"}
+    assert por_status(d) == [2, 2] and abertas(d) == {"1", "2"}
+    notas = nv.ler_estado((tmp_path / "publicado" / "navegantes_notas.csv.gz").read_bytes(), nv.COLS_NOTAS)
+    assert dict(zip(notas["remessa"], notas["lestra"])) == {"4": "185739", "6": ""}      # segue guardada no estado
     assert d["meta"]["zsd042"]["data_extracao"] == d["meta"]["zsd039"]["data_extracao"] == "2026-12-12T12:00:00"
 
 
@@ -100,12 +103,12 @@ def test_em_transicao(tmp_path):
     rodar(tmp_path)
     enviar(tmp_path, z42(1), "ZSD042", 12)
     _, d = rodar(tmp_path)
-    assert d["em_transicao"] == {"qtd": 2, "remessas": ["2", "3"]} and por_status(d) == [1, 0, 0]
+    assert d["em_transicao"] == {"qtd": 2, "remessas": ["2", "3"]} and por_status(d) == [1, 0]
     assert d["excluidas"]["transferencias"] == 0          # O PROPRIO que sumiu não vira "em transição"
     enviar(tmp_path, z39((2, "55")), "ZSD039", 12, "13:00")           # apareceu na nota
     enviar(tmp_path, z42(1, 3), "ZSD042", 12, "13:00")                # voltou para a foto
     _, d = rodar(tmp_path)
-    assert d["em_transicao"]["qtd"] == 0 and por_status(d) == [2, 0, 1]
+    assert d["em_transicao"]["qtd"] == 0 and por_status(d) == [2, 1]
     enviar(tmp_path, z42(1), "ZSD042", 13)
     rodar(tmp_path)
     enviar(tmp_path, z42(1), "ZSD042", 21)                            # venceu (7 dias)
@@ -116,7 +119,7 @@ def test_em_transicao(tmp_path):
 def test_transferencias_fora_dos_totais(tmp_path):
     enviar(tmp_path, z42(1, (2, "O PROPRIO"), (2, "O PROPRIO")), "ZSD042", 12)
     _, d = rodar(tmp_path)
-    assert por_status(d) == [1, 0, 0] and d["excluidas"]["transferencias"] == 1
+    assert por_status(d) == [1, 0] and d["excluidas"]["transferencias"] == 1
     assert "O PROPRIO" not in d["dic"]["transportadora"]
     assert any("Falta a base ZSD039" in a for a in d["avisos"])
 
@@ -175,7 +178,7 @@ def test_navegador_igual_a_action_e_privacidade(tmp_path):
                                          (pub / "navegantes_notas.csv.gz").read_bytes(),
                                          (pub / "navegantes_pendentes.csv.gz").read_bytes(), REGRAS,
                                          json.dumps(d["meta"])))
-    assert por_status(web2["dash"]) == [1, 1, 1] and web2["dash"]["em_transicao"]["remessas"] == ["2"]
+    assert por_status(web2["dash"]) == [1, 2] and web2["dash"]["em_transicao"]["remessas"] == ["2"]
 
 
 def test_painel_faturado_so_7_dias(tmp_path):
@@ -183,9 +186,9 @@ def test_painel_faturado_so_7_dias(tmp_path):
     enviar(tmp_path, z42(5), "ZSD042", 20, "15:00")
     rodar(tmp_path)
     p = json.loads((tmp_path / "publicado" / "painel_navegantes.json").read_text("utf-8"))
-    assert p["totais_status"] == [1, 2, 1] and p["total"] == 4 and p["aguardando_antigas"] == 1
-    assert [l["d"] for l in p["linhas"]] == ["2026-12-01", "2026-12-10", "2026-12-14", "2026-12-19"]
-    assert p["volumes"] == [2, 6, 3] and p["dias_faturado"] == 7 and len(p["avisos"]) == 1     # bases 3 h distantes
+    assert p["totais_status"] == [1, 2] and p["total"] == 3 and p["operacao_antigas"] == 1
+    assert [l["d"] for l in p["linhas"]] == ["2026-12-10", "2026-12-14", "2026-12-19"]
+    assert p["volumes"] == [2, 6] and p["dias_faturado"] == 7 and len(p["avisos"]) == 1     # bases 3 h distantes
     assert "remessas" not in json.dumps({k: v for k, v in p.items() if k != "meta"})
 
 

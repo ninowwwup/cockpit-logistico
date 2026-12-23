@@ -109,7 +109,7 @@ Leitura da manhã em três blocos: **KPIs** que pedem ação (em operação, atr
 Aba própria, com motor separado em `navegantes/` (regras em `navegantes/regras.json`): mudar algo lá não reprocessa Minas Gerais, e uma falha em um lado não impede o outro de publicar.
 
 - **Bases:** `ZSD042` (foto das remessas ainda não faturadas: a mais recente substitui) e `ZSD039` (notas emitidas, acumuladas por remessa). Só aceitam o centro B127; a importação de Minas Gerais recusa ZSD042/ZSD039 só de Navegantes.
-- **Status:** *Em Operação* (na ZSD042, sem nota), *Aguardando Lestra* (nota sem nº da DT) e *Faturado* (com DT). A nota vence a foto. Remessa que sumiu da ZSD042 sem nota fica *em transição* (fora dos totais, por até 7 dias). `O PROPRIO` (transferência) fica fora dos totais.
+- **Status:** *Em Operação* (na ZSD042, sem nota) e *Faturado* (com nota, tenha ou não lestra/nº da DT). A nota vence a foto. Remessa que sumiu da ZSD042 sem nota fica *em transição* (fora dos totais, por até 7 dias). `O PROPRIO` (transferência) fica fora dos totais.
 - **Arquivos:** entrada em `data/navegantes/entrada/NVT_ZSD0xx_<epoch ms>.csv.gz`, disparo por `data/fila/ultimo_envio_navegantes.json`; publica `navegantes.json`, `painel_navegantes.json` (gerência, faturado dos últimos 7 dias), `versao_navegantes.json` e o estado `navegantes_*.csv.gz`.
 - **Retenção:** bases cruas 7 dias; notas com lestra 90 dias pela emissão; sem lestra não expiram.
 - **Privacidade:** lista branca por base; cliente, cidade, nota fiscal e documentos não são guardados (remessa, valor e nº da DT ficam).
