@@ -1,0 +1,1 @@
+{"tipo":"zsd042","arquivo":"SAP_ZSD042_1798626579959.csv","data_extracao":"2026-12-30T07:29:39","qualidade":{"linhas_lidas":5963,"sem_remessa":1,"remessas_sem_lista":0,"canal_pelo_centro":{},"canais_nao_mapeados":{},"remessas":3602,"liberadas":3602,"bloqueadas":0,"criacao_min":"2026-10-13T11:11:09","criacao_max":"2026-12-30T07:03:49","data_extracao_origem":"nome do arquivo"}}
